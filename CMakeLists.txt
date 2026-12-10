@@ -77,6 +77,13 @@ if(LABBOARD_GUI)
   target_link_libraries(labboard_c PRIVATE labboard_core imgui)
   set_target_properties(labboard_c PROPERTIES POSITION_INDEPENDENT_CODE ON)
   set_target_properties(labboard_core imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(labboard_c PUBLIC include)
+
+  # Example of "your own emulator": a separate RV32IM interpreter in plain C
+  # that uses the board only through the C API.
+  add_executable(minirv examples/external_cpu/minirv.c)
+  target_link_libraries(minirv PRIVATE labboard_c)
+  target_compile_options(minirv PRIVATE -Wall -Wextra)
 endif()
 
 # ---- tests ----------------------------------------------------------------

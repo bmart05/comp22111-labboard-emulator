@@ -103,15 +103,39 @@ Assemble with Bennett's assembler:
 
 ## Attaching your own CPU emulator
 
-`liblabboard_c.so` exposes the board without the built-in CPU (`include/labboard/labboard.h`):
+`liblabboard_c.so` exposes the board without the built-in CPU (`include/labboard/labboard.h`). Your emulator owns the CPU; the board owns RAM, the peripherals and the window.
 
 ```c
 lb_board* b = lb_create();
-lb_gui_start(b);                               // optional: the board window on its own thread
-uint32_t v;
-lb_write(b, 0x130100, 4, 0x55);                // your CPU's stores and loads
-lb_read(b, 0x190000, 4, &v);
-lb_tick(b, cycles);                            // advance peripheral time (50 MHz clocks)
+load_program(b);                         // lb_write each word, e.g. from a .kmd
+lb_gui_start(b);                         // optional: the board window, on its own thread
+uint8_t* ram = lb_ram(b);                // optional fast path for 0x00000-0xFFFFF
+for (;;) {
+    lb_begin(b);                         // optional: hold the board for a short batch
+    for (int i = 0; i < 250; ++i) {
+        /* fetch from ram, execute; peripheral loads/stores: */
+        lb_read(b, addr, size, &value);
+        lb_write(b, addr, size, value);
+    }
+    lb_tick(b, 250 + lb_take_stall(b));  // board time: your clocks plus device stalls
+    lb_end(b);
+    lb_instructions(b, retired);         // debug monitor counters
+    n = lb_uart_read(b, buf, sizeof buf);// program output (also shown in the window)
+    /* sleep to stay at 50 MHz */
+}
+```
+
+[`examples/external_cpu/minirv.c`](examples/external_cpu/minirv.c) is a complete example: a separate RV32IM interpreter in under 300 lines of plain C that uses nothing but this API. It runs `board_test` at the board's 50 MHz with the window open.
+
+```bash
+./build/minirv examples/board_test.kmd                              # with the board window
+./build/minirv examples/board_test.kmd --no-window --max-seconds 5  # terminal only; typed lines go to the UART
+```
+
+To build against the library from your own project:
+
+```bash
+gcc -O2 -Ipath/to/labboard-emulator/include my_cpu.c -Lpath/to/build -llabboard_c -Wl,-rpath,path/to/build
 ```
 
 ## Layout

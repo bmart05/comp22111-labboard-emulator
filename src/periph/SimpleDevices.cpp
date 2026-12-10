@@ -35,7 +35,12 @@ uint32_t Timer::counter() const {
     if (loaded_ == 0 || frequencyHz == 0) return loaded_;
     const uint64_t t = now();
     const uint64_t elapsedNs = t > startNs_ ? t - startNs_ : 0;
-    const auto ticks = static_cast<uint64_t>((static_cast<unsigned __int128>(elapsedNs) * frequencyHz) / 1'000'000'000u);
+    // elapsed * f / 1e9 without a 128-bit divide (programs poll this in tight
+    // loops): whole seconds and the remainder separately; the remainder is
+    // < 2^30 and f < 2^32, so its product fits in 64 bits. Dividing by a
+    // constant compiles to a multiply.
+    constexpr uint64_t kNs = 1'000'000'000u;
+    const uint64_t ticks = (elapsedNs / kNs) * frequencyHz + (elapsedNs % kNs) * frequencyHz / kNs;
     return ticks >= loaded_ ? 0 : static_cast<uint32_t>(loaded_ - ticks);
 }
 

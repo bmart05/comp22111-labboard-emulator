@@ -158,7 +158,7 @@ void App::frame() {
         auto& log = board_.uart().txLog;
         if (!log.empty()) { uartLog_ += log; log.clear(); }
         if (uartLog_.size() > 200'000) uartLog_.erase(0, uartLog_.size() - 100'000);
-        for (int i = 0; i < 8; ++i) board_.inputs().switches[i] = switchLatched_[i] || switchHeld_[i];
+        for (int i = 0; i < 8; ++i) board_.inputs().switches[i] = switchLatched_[i] || switchHeld_[i] || switchMouse_[i];
     }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -319,15 +319,20 @@ void App::drawIndicators() {
 }
 
 void App::drawSwitches() {
-    ImGui::TextUnformatted("Switches (click to toggle, or hold keys 1-8)");
+    // On the board SW1-8 are push buttons (a scanned key matrix), so they are
+    // only "on" while held. Right-click latches one down for testing.
+    ImGui::TextUnformatted("Buttons SW1-8 (hold with mouse or keys 1-8; right-click latches)");
     for (int i = 0; i < 8; ++i) {
         if (i) ImGui::SameLine();
-        const bool down = switchLatched_[i] || switchHeld_[i];
+        const bool down = switchLatched_[i] || switchHeld_[i] || switchMouse_[i];
         ImGui::PushID(i);
         ImGui::PushStyleColor(ImGuiCol_Button, down ? ImVec4(0.85f, 0.25f, 0.2f, 1) : ImVec4(0.25f, 0.27f, 0.3f, 1));
         char label[8];
         std::snprintf(label, sizeof label, "SW%d", i + 1);
-        if (ImGui::Button(label, ImVec2(52, 34))) switchLatched_[i] = !switchLatched_[i];
+        ImGui::Button(label, ImVec2(52, 34));
+        switchMouse_[i] = ImGui::IsItemActive();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) switchLatched_[i] = !switchLatched_[i];
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(switchLatched_[i] ? "Latched on (right-click to release)" : "Hold to press; right-click to latch");
         ImGui::PopStyleColor();
         ImGui::PopID();
     }

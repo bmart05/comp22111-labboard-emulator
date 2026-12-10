@@ -66,8 +66,9 @@ private:
     AudioOut* audio_ = nullptr;
     std::string uartLog_;
     char uartInput_[128] = {};
-    bool switchLatched_[8] = {};   // toggled by clicking
+    bool switchLatched_[8] = {};   // latched by right-click
     bool switchHeld_[8] = {};      // held by keyboard
+    bool switchMouse_[8] = {};    // held down with the mouse this frame (momentary, like the real keys)
     float lcdScale_ = 2.0f;
     int speedChoice_ = 1;          // index into the speed combo
     std::string shotPath_;

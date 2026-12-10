@@ -415,6 +415,16 @@ void App::drawDebugTab() {
     ImGui::SameLine();
     if (ImGui::Button("Reset")) m.resetCpu();
     ImGui::SameLine();
+    if (ImGui::Button("Clear RAM")) ImGui::OpenPopup("clear_ram");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zero all 64 KiB of RAM, including the loaded program");
+    if (ImGui::BeginPopup("clear_ram")) {
+        ImGui::TextUnformatted("Zero all of RAM? The program is erased too\n(reload it from Bennett or restart the window).");
+        if (ImGui::Button("Clear")) { m.stop(); m.clearRam(); ImGui::CloseCurrentPopup(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     ImGui::Text("  %s   steps %llu", statusName(st), static_cast<unsigned long long>(m.stepsSinceReset()));
 
     ImGui::SetNextItemWidth(200);

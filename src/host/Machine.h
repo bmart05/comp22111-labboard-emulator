@@ -40,6 +40,7 @@ public:
     void stop();                        // user stop ("Stopped (User)")
     void resetCpu();                    // PC=0, regs cleared, peripherals reset, RAM kept (Bennett reloads it)
     void resetPeripherals();            // peripherals only (Bennett "Reset Periph")
+    void clearRam();                    // zero all 64 KiB of RAM (UI button; Bennett never does this)
     ProcessorStatus status() const { return status_.load(); }
     uint64_t stepsSinceReset() const { return steps_.load(); }
 

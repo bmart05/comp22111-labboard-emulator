@@ -88,6 +88,11 @@ void Machine::resetCpu() {
     status_ = ProcessorStatus::Reset;
 }
 
+void Machine::clearRam() {
+    std::lock_guard lk(board_.mutex());
+    board_.ram().clear();
+}
+
 void Machine::resetPeripherals() {
     std::lock_guard lk(board_.mutex());
     board_.reset(false);

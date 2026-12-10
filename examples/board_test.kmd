@@ -1,0 +1,509 @@
+KMD
+00000000:             ; ; board_test.s - exercises every peripheral on the ACS lab board (2026 spec).
+00000000:             ; ;
+00000000:             ; ;   SW1-SW3        blue LEDs 1-3
+00000000:             ; ;   SW4            haptic motor
+00000000:             ; ;   SW5            buzzer beep (A4)
+00000000:             ; ;   SW6            audio DAC 440 Hz tone
+00000000:             ; ;   Joystick 1     moves a dot on the LED matrix (dot turns white near a magnet)
+00000000:             ; ;   J1 button      clears the LCD
+00000000:             ; ;   J2 button      buzzer low note (C3)
+00000000:             ; ;   Touch the LCD  draws white squares where you touch
+00000000:             ; ;   GPIO           port A pins (inputs) are copied to port B pins (outputs)
+00000000:             ; ;   UART           echoes what you type; every second prints temperature,
+00000000:             ; ;                  light, Hall sensor, joystick 1, RTC time and instructions/ms
+00000000:             ; ;   Timers         timer 0 paces LCD start-up, timer 1 paces the 10 Hz main loop
+00000000:             ; ;
+00000000:             ; ; Assemble: riscasm -lk board_test.kmd board_test.s
+00000000:             ; 
+00000000:             ; start:
+00000000: 00010137    ;         li    sp, 0xFFFC
+00000004: FFC10113    ; 
+00000008:             ; 
+00000008:             ; ; ---------------------------------------------------------------- LCD init
+00000008: 00200437    ;         li    s0, 0x200000         ; LCD
+0000000C: 02042623    ;         sw    zero, 0x2C[s0]       ; software reset
+00000010: 00200513    ;         li    a0, 2                ; wait freq >> 2 (250 ms)
+00000014: 001005B7    ;         li    a1, 0x100000         ; on timer 0
+00000018: 3B4000EF    ;         call  delay
+0000001C: 00042C23    ;         sw    zero, 0x18[s0]       ; exit sleep
+00000020: 00200513    ;         li    a0, 2
+00000024: 001005B7    ;         li    a1, 0x100000
+00000028: 3A4000EF    ;         call  delay
+0000002C: 00042E23    ;         sw    zero, 0x1C[s0]       ; RGB565
+00000030: 00200513    ;         li    a0, 2
+00000034: 001005B7    ;         li    a1, 0x100000
+00000038: 394000EF    ;         call  delay
+0000003C: 02042023    ;         sw    zero, 0x20[s0]       ; display on
+00000040: 3D0000EF    ;         call  clear_lcd
+00000044:             ; 
+00000044:             ;         ; colour bars along the top
+00000044: 00A00513    ;         li    a0, 10
+00000048: 04F00593    ;         li    a1, 79
+0000004C: 00A00613    ;         li    a2, 10
+00000050: 03100693    ;         li    a3, 49
+00000054: 00010737    ;         li    a4, 0xF800           ; red
+00000058: 80070713    ; 
+0000005C: 388000EF    ;         call  lcd_rect
+00000060: 05500513    ;         li    a0, 85
+00000064: 09A00593    ;         li    a1, 154
+00000068: 00A00613    ;         li    a2, 10
+0000006C: 03100693    ;         li    a3, 49
+00000070: 7E000713    ;         li    a4, 0x07E0           ; green
+00000074: 370000EF    ;         call  lcd_rect
+00000078: 0A000513    ;         li    a0, 160
+0000007C: 0E500593    ;         li    a1, 229
+00000080: 00A00613    ;         li    a2, 10
+00000084: 03100693    ;         li    a3, 49
+00000088: 01F00713    ;         li    a4, 0x001F           ; blue
+0000008C: 358000EF    ;         call  lcd_rect
+00000090:             ; 
+00000090:             ;         ; a yellow diagonal written pixel by pixel through the framestore
+00000090: 00000393    ;         li    t2, 0                ; i
+00000094: 00010F37    ;         li    t5, 0xFFE0           ; yellow
+00000098: FE0F0F13    ; 
+0000009C:             ; diag_loop:
+0000009C: 03C38E13    ;         addi  t3, t2, 60           ; y = i + 60
+000000A0: 008E1E93    ;         slli  t4, t3, 8
+000000A4: 004E1F93    ;         slli  t6, t3, 4
+000000A8: 41FE8EB3    ;         sub   t4, t4, t6           ; y * 240 (rows are 240 pixels)
+000000AC: 01438F93    ;         addi  t6, t2, 20           ; x = i + 20
+000000B0: 01FE8EB3    ;         add   t4, t4, t6
+000000B4: 002E9E93    ;         slli  t4, t4, 2            ; word per pixel
+000000B8: 008E8EB3    ;         add   t4, t4, s0
+000000BC: 11EEA023    ;         sw    t5, 0x100[t4]        ; waits for the LCD if it is busy
+000000C0: 00138393    ;         addi  t2, t2, 1
+000000C4: 0C800F93    ;         li    t6, 200
+000000C8: FDF3CAE3    ;         blt   t2, t6, diag_loop
+000000CC:             ; 
+000000CC:             ; ; ---------------------------------------------------------------- other init
+000000CC: 001904B7    ;         li    s1, 0x190000         ; switches / blue LEDs
+000000D0: 00130937    ;         li    s2, 0x130000         ; LED matrix
+000000D4: 001509B7    ;         li    s3, 0x150000         ; GPIO
+000000D8: 00120A37    ;         li    s4, 0x120000         ; UART
+000000DC: 00000A93    ;         li    s5, 0                ; loop counter (report every 10 loops)
+000000E0: FFF00B13    ;         li    s6, -1               ; LED dot index currently shown
+000000E4: 001D0BB7    ;         li    s7, 0x1D0000         ; buzzer
+000000E8:             ; 
+000000E8: 0FF00293    ;         li    t0, 0x00FF
+000000EC: 0059A223    ;         sw    t0, 4[s3]            ; GPIO direction: port A inputs, port B outputs
+000000F0:             ; 
+000000F0: 00000517    ;         la    a0, banner
+000000F4: 3EC50513    ; 
+000000F8: 358000EF    ;         call  puts
+000000FC:             ; 
+000000FC:             ; ; ---------------------------------------------------------------- main loop
+000000FC:             ; loop:
+000000FC: 0004AC03    ;         lw    s8, 0[s1]            ; switch state
+00000100:             ; 
+00000100:             ;         ; SW1-3 -> blue LEDs 1-3
+00000100: 004C5313    ;         srli  t1, s8, 4
+00000104: 00737313    ;         andi  t1, t1, 7
+00000108: 0064A223    ;         sw    t1, 4[s1]
+0000010C:             ; 
+0000010C:             ;         ; SW4 -> haptic motor
+0000010C: 007C5313    ;         srli  t1, s8, 7
+00000110: 00137313    ;         andi  t1, t1, 1
+00000114: 001803B7    ;         li    t2, 0x180000
+00000118: 0063A023    ;         sw    t1, 0[t2]
+0000011C:             ; 
+0000011C:             ;         ; SW5 -> beep A4; J2 button -> C3 (only when the buzzer is idle)
+0000011C: 008BA303    ;         lw    t1, 8[s7]
+00000120: 02031A63    ;         bne   t1, zero, buzzer_done
+00000124: 001C7313    ;         andi  t1, s8, 1
+00000128: 02200393    ;         li    t2, 34               ; A4
+0000012C: 00031A63    ;         bne   t1, zero, buzzer_play
+00000130: 009C5313    ;         srli  t1, s8, 9
+00000134: 00137313    ;         andi  t1, t1, 1
+00000138: 00D00393    ;         li    t2, 13               ; C3
+0000013C: 00030C63    ;         beq   t1, zero, buzzer_done
+00000140:             ; buzzer_play:
+00000140: 007BA023    ;         sw    t2, 0[s7]            ; note
+00000144: 05000313    ;         li    t1, 80
+00000148: 006BA223    ;         sw    t1, 4[s7]            ; 80 ms
+0000014C: 00100313    ;         li    t1, 1
+00000150: 006BA423    ;         sw    t1, 8[s7]            ; on
+00000154:             ; buzzer_done:
+00000154:             ; 
+00000154:             ;         ; SW6 -> audio DAC 440 Hz sine (default table)
+00000154: 001B03B7    ;         li    t2, 0x1B0000
+00000158: 002C7313    ;         andi  t1, s8, 2
+0000015C: 02030663    ;         beq   t1, zero, audio_off
+00000160: 0083A303    ;         lw    t1, 8[t2]
+00000164: 00100E13    ;         li    t3, 1
+00000168: 03C30263    ;         beq   t1, t3, audio_done   ; already playing
+0000016C: 0022B337    ;         li    t1, 2272727          ; period in ns for 440 Hz
+00000170: DD730313    ; 
+00000174: 0063A023    ;         sw    t1, 0[t2]
+00000178: 00800313    ;         li    t1, 8                ; half amplitude
+0000017C: 0063A223    ;         sw    t1, 4[t2]
+00000180: 01C3A423    ;         sw    t3, 8[t2]            ; play
+00000184: 0080006F    ;         j     audio_done
+00000188:             ; audio_off:
+00000188: 0003A423    ;         sw    zero, 8[t2]          ; stop
+0000018C:             ; audio_done:
+0000018C:             ; 
+0000018C:             ;         ; J1 button -> clear the LCD
+0000018C: 008C5313    ;         srli  t1, s8, 8
+00000190: 00137313    ;         andi  t1, t1, 1
+00000194: 00030463    ;         beq   t1, zero, clear_done
+00000198: 278000EF    ;         call  clear_lcd
+0000019C:             ; clear_done:
+0000019C:             ; 
+0000019C:             ;         ; joystick 1 -> dot on the LED matrix
+0000019C: 001C03B7    ;         li    t2, 0x1C0000
+000001A0: 0003A303    ;         lw    t1, 0[t2]            ; X1, 0..0x7fff
+000001A4: 00C35313    ;         srli  t1, t1, 12           ; column 0..7
+000001A8: 0043AE03    ;         lw    t3, 4[t2]            ; Y1
+000001AC: 00CE5E13    ;         srli  t3, t3, 12           ; row 0..7
+000001B0: 003E1E13    ;         slli  t3, t3, 3
+000001B4: 01C30333    ;         add   t1, t1, t3           ; index = row * 8 + col
+000001B8: 001E23B7    ;         li    t2, 0x1E2000
+000001BC: 0003AE03    ;         lw    t3, 0[t2]            ; Hall sensor
+000001C0: 008E1E13    ;         slli  t3, t3, 8
+000001C4: 01C36333    ;         or    t1, t1, t3           ; remember magnet state with the index
+000001C8: 05630A63    ;         beq   t1, s6, matrix_done
+000001CC: 00030B13    ;         mv    s6, t1
+000001D0:             ; matrix_wait:
+000001D0: 00092E03    ;         lw    t3, 0[s2]
+000001D4: FE0E1EE3    ;         bne   t3, zero, matrix_wait
+000001D8: 10090E13    ;         addi  t3, s2, 0x100
+000001DC: 04000E93    ;         li    t4, 64
+000001E0: 0FF00F13    ;         li    t5, 0xFF             ; off
+000001E4:             ; matrix_clear:
+000001E4: 01EE2023    ;         sw    t5, 0[t3]
+000001E8: 004E0E13    ;         addi  t3, t3, 4
+000001EC: FFFE8E93    ;         addi  t4, t4, -1
+000001F0: FE0E9AE3    ;         bne   t4, zero, matrix_clear
+000001F4: 03F37E93    ;         andi  t4, t1, 63
+000001F8: 002E9E93    ;         slli  t4, t4, 2
+000001FC: 012E8EB3    ;         add   t4, t4, s2
+00000200: 05500F13    ;         li    t5, 0x55             ; green-ish
+00000204: 00835E13    ;         srli  t3, t1, 8
+00000208: 000E0463    ;         beq   t3, zero, matrix_colour
+0000020C: 0FE00F13    ;         li    t5, 0xFE             ; white near a magnet
+00000210:             ; matrix_colour:
+00000210: 11EEA023    ;         sw    t5, 0x100[t4]
+00000214: 00100E13    ;         li    t3, 1
+00000218: 01C92023    ;         sw    t3, 0[s2]            ; flush
+0000021C:             ; matrix_done:
+0000021C:             ; 
+0000021C:             ;         ; touch -> white 4x4 square on the LCD
+0000021C: 001403B7    ;         li    t2, 0x140000
+00000220: 0003A303    ;         lw    t1, 0[t2]
+00000224: 00137313    ;         andi  t1, t1, 1            ; live touch line
+00000228: 04030463    ;         beq   t1, zero, touch_done
+0000022C: 10C3AE03    ;         lw    t3, 0x10C[t2]        ; P1_XH
+00000230: 00FE7E13    ;         andi  t3, t3, 0x0F
+00000234: 008E1E13    ;         slli  t3, t3, 8
+00000238: 1103AE83    ;         lw    t4, 0x110[t2]        ; P1_XL
+0000023C: 01DE6E33    ;         or    t3, t3, t4
+00000240: 1143AF03    ;         lw    t5, 0x114[t2]        ; P1_YH
+00000244: 00FF7F13    ;         andi  t5, t5, 0x0F
+00000248: 008F1F13    ;         slli  t5, t5, 8
+0000024C: 1183AE83    ;         lw    t4, 0x118[t2]        ; P1_YL
+00000250: 01DF6F33    ;         or    t5, t5, t4
+00000254: 000E0513    ;         mv    a0, t3
+00000258: 003E0593    ;         addi  a1, t3, 3
+0000025C: 000F0613    ;         mv    a2, t5
+00000260: 003F0693    ;         addi  a3, t5, 3
+00000264: 00010737    ;         li    a4, 0xFFFF
+00000268: FFF70713    ; 
+0000026C: 178000EF    ;         call  lcd_rect
+00000270:             ; touch_done:
+00000270:             ; 
+00000270:             ;         ; GPIO: copy port A inputs to port B outputs
+00000270: 0089A303    ;         lw    t1, 8[s3]
+00000274: 0FF37313    ;         andi  t1, t1, 0xFF
+00000278: 00831313    ;         slli  t1, t1, 8
+0000027C: 0069A023    ;         sw    t1, 0[s3]
+00000280:             ; 
+00000280:             ;         ; UART echo
+00000280: 008A2303    ;         lw    t1, 8[s4]            ; RX status (cleared by this read)
+00000284: 00030663    ;         beq   t1, zero, echo_done
+00000288: 00CA2503    ;         lw    a0, 12[s4]
+0000028C: 1B0000EF    ;         call  putc
+00000290:             ; echo_done:
+00000290:             ; 
+00000290:             ;         ; once a second: sensor / RTC / debug report
+00000290: 001A8A93    ;         addi  s5, s5, 1
+00000294: 00A00313    ;         li    t1, 10
+00000298: 006A9663    ;         bne   s5, t1, report_done
+0000029C: 00000A93    ;         li    s5, 0
+000002A0: 014000EF    ;         call  report
+000002A4:             ; report_done:
+000002A4:             ; 
+000002A4: 00300513    ;         li    a0, 3                ; freq >> 3 (125 ms)
+000002A8: 001105B7    ;         li    a1, 0x110000         ; on timer 1
+000002AC: 120000EF    ;         call  delay
+000002B0: E4DFF06F    ;         j     loop
+000002B4:             ; 
+000002B4:             ; ; ---------------------------------------------------------------- report
+000002B4:             ; report:
+000002B4: FFC10113    ;         addi  sp, sp, -4
+000002B8: 00112023    ;         sw    ra, 0[sp]
+000002BC: 00000517    ;         la    a0, s_temp
+000002C0: 2DF50513    ; 
+000002C4: 18C000EF    ;         call  puts
+000002C8: 001E03B7    ;         li    t2, 0x1E0000
+000002CC: 0003A503    ;         lw    a0, 0[t2]            ; temperature, 0.125 C per LSB
+000002D0: 00300593    ;         li    a1, 3
+000002D4: 1B0000EF    ;         call  puthex
+000002D8: 00000517    ;         la    a0, s_light
+000002DC: 2C650513    ; 
+000002E0: 170000EF    ;         call  puts
+000002E4: 001E13B7    ;         li    t2, 0x1E1000
+000002E8: 0003A503    ;         lw    a0, 0[t2]            ; LDR 0..1023
+000002EC: 00300593    ;         li    a1, 3
+000002F0: 194000EF    ;         call  puthex
+000002F4: 00000517    ;         la    a0, s_hall
+000002F8: 2AE50513    ; 
+000002FC: 154000EF    ;         call  puts
+00000300: 001E23B7    ;         li    t2, 0x1E2000
+00000304: 0003A503    ;         lw    a0, 0[t2]
+00000308: 00100593    ;         li    a1, 1
+0000030C: 178000EF    ;         call  puthex
+00000310: 00000517    ;         la    a0, s_joy
+00000314: 29650513    ; 
+00000318: 138000EF    ;         call  puts
+0000031C: 001C03B7    ;         li    t2, 0x1C0000
+00000320: 0003A503    ;         lw    a0, 0[t2]
+00000324: 00400593    ;         li    a1, 4
+00000328: 15C000EF    ;         call  puthex
+0000032C: 02C00513    ;         li    a0, 44               ; ','
+00000330: 10C000EF    ;         call  putc
+00000334: 001C03B7    ;         li    t2, 0x1C0000
+00000338: 0043A503    ;         lw    a0, 4[t2]
+0000033C: 00400593    ;         li    a1, 4
+00000340: 144000EF    ;         call  puthex
+00000344: 00000517    ;         la    a0, s_rtc
+00000348: 26750513    ; 
+0000034C: 104000EF    ;         call  puts
+00000350: 001A03B7    ;         li    t2, 0x1A0000
+00000354: 0103A503    ;         lw    a0, 0x10[t2]         ; hours (BCD prints as decimal)
+00000358: 03F57513    ;         andi  a0, a0, 0x3F
+0000035C: 00200593    ;         li    a1, 2
+00000360: 124000EF    ;         call  puthex
+00000364: 03A00513    ;         li    a0, 58               ; ':'
+00000368: 0D4000EF    ;         call  putc
+0000036C: 001A03B7    ;         li    t2, 0x1A0000
+00000370: 00C3A503    ;         lw    a0, 0x0C[t2]         ; minutes
+00000374: 00200593    ;         li    a1, 2
+00000378: 10C000EF    ;         call  puthex
+0000037C: 03A00513    ;         li    a0, 58
+00000380: 0BC000EF    ;         call  putc
+00000384: 001A03B7    ;         li    t2, 0x1A0000
+00000388: 0083A503    ;         lw    a0, 0x08[t2]         ; seconds
+0000038C: 00200593    ;         li    a1, 2
+00000390: 0F4000EF    ;         call  puthex
+00000394: 00000517    ;         la    a0, s_ipms
+00000398: 21D50513    ; 
+0000039C: 0B4000EF    ;         call  puts
+000003A0: 001603B7    ;         li    t2, 0x160000
+000003A4: 0283A503    ;         lw    a0, 0x28[t2]         ; debug monitor: instructions in the last ms
+000003A8: 00500593    ;         li    a1, 5
+000003AC: 0D8000EF    ;         call  puthex
+000003B0: 00D00513    ;         li    a0, 13
+000003B4: 088000EF    ;         call  putc
+000003B8: 00A00513    ;         li    a0, 10
+000003BC: 080000EF    ;         call  putc
+000003C0: 00012083    ;         lw    ra, 0[sp]
+000003C4: 00410113    ;         addi  sp, sp, 4
+000003C8: 00008067    ;         ret
+000003CC:             ; 
+000003CC:             ; ; ---------------------------------------------------------------- helpers
+000003CC:             ; 
+000003CC:             ; ; delay: a0 = shift (waits timer frequency >> a0 ticks), a1 = timer base
+000003CC:             ; delay:
+000003CC: 0045A303    ;         lw    t1, 4[a1]            ; countdown frequency (Hz)
+000003D0: 00A35333    ;         srl   t1, t1, a0
+000003D4: 0065A023    ;         sw    t1, 0[a1]            ; start counting down
+000003D8:             ; delay_wait:
+000003D8: 0005A303    ;         lw    t1, 0[a1]
+000003DC: FE031EE3    ;         bne   t1, zero, delay_wait
+000003E0: 00008067    ;         ret
+000003E4:             ; 
+000003E4:             ; ; lcd_rect: a0 x1, a1 x2, a2 y1, a3 y2, a4 colour (RGB565)
+000003E4:             ; lcd_rect:
+000003E4: 002002B7    ;         li    t0, 0x200000
+000003E8:             ; lcd_rect_wait:
+000003E8: 0002A303    ;         lw    t1, 0[t0]
+000003EC: FE031EE3    ;         bne   t1, zero, lcd_rect_wait
+000003F0: 04A2A223    ;         sw    a0, 0x44[t0]
+000003F4: 04B2A423    ;         sw    a1, 0x48[t0]
+000003F8: 04C2A623    ;         sw    a2, 0x4C[t0]
+000003FC: 04D2A823    ;         sw    a3, 0x50[t0]
+00000400: 04E2AA23    ;         sw    a4, 0x54[t0]
+00000404: 00100313    ;         li    t1, 1
+00000408: 0462A023    ;         sw    t1, 0x40[t0]         ; draw (bit 0)
+0000040C: 00008067    ;         ret
+00000410:             ; 
+00000410:             ; ; clear_lcd: dark blue background over the whole 240x320 screen
+00000410:             ; clear_lcd:
+00000410: FFC10113    ;         addi  sp, sp, -4
+00000414: 00112023    ;         sw    ra, 0[sp]
+00000418: 00000513    ;         li    a0, 0
+0000041C: 0EF00593    ;         li    a1, 239
+00000420: 00000613    ;         li    a2, 0
+00000424: 13F00693    ;         li    a3, 319
+00000428: 01000713    ;         li    a4, 0x0010
+0000042C: FB9FF0EF    ;         call  lcd_rect
+00000430: 00012083    ;         lw    ra, 0[sp]
+00000434: 00410113    ;         addi  sp, sp, 4
+00000438: 00008067    ;         ret
+0000043C:             ; 
+0000043C:             ; ; putc: send a0 over the UART (waits for TX ready)
+0000043C:             ; putc:
+0000043C: 001202B7    ;         li    t0, 0x120000
+00000440:             ; putc_wait:
+00000440: 0002A303    ;         lw    t1, 0[t0]
+00000444: FE030EE3    ;         beq   t1, zero, putc_wait
+00000448: 00A2A223    ;         sw    a0, 4[t0]
+0000044C: 00008067    ;         ret
+00000450:             ; 
+00000450:             ; ; puts: send the zero-terminated string at a0
+00000450:             ; puts:
+00000450: FF810113    ;         addi  sp, sp, -8
+00000454: 00112223    ;         sw    ra, 4[sp]
+00000458: 01912023    ;         sw    s9, 0[sp]
+0000045C: 00050C93    ;         mv    s9, a0
+00000460:             ; puts_loop:
+00000460: 000CC503    ;         lbu   a0, 0[s9]
+00000464: 00050863    ;         beq   a0, zero, puts_end
+00000468: FD5FF0EF    ;         call  putc
+0000046C: 001C8C93    ;         addi  s9, s9, 1
+00000470: FF1FF06F    ;         j     puts_loop
+00000474:             ; puts_end:
+00000474: 00012C83    ;         lw    s9, 0[sp]
+00000478: 00412083    ;         lw    ra, 4[sp]
+0000047C: 00810113    ;         addi  sp, sp, 8
+00000480: 00008067    ;         ret
+00000484:             ; 
+00000484:             ; ; puthex: send the low a1 hex digits of a0
+00000484:             ; puthex:
+00000484: FF410113    ;         addi  sp, sp, -12
+00000488: 00112423    ;         sw    ra, 8[sp]
+0000048C: 01912223    ;         sw    s9, 4[sp]
+00000490: 01A12023    ;         sw    s10, 0[sp]
+00000494: 00050C93    ;         mv    s9, a0
+00000498: 00058D13    ;         mv    s10, a1
+0000049C:             ; puthex_loop:
+0000049C: FFFD0D13    ;         addi  s10, s10, -1
+000004A0: 002D1393    ;         slli  t2, s10, 2
+000004A4: 007CDE33    ;         srl   t3, s9, t2
+000004A8: 00FE7E13    ;         andi  t3, t3, 0xF
+000004AC: 00A00E93    ;         li    t4, 10
+000004B0: 01DE4663    ;         blt   t3, t4, puthex_digit
+000004B4: 037E0513    ;         addi  a0, t3, 55           ; 'A' - 10
+000004B8: 0080006F    ;         j     puthex_out
+000004BC:             ; puthex_digit:
+000004BC: 030E0513    ;         addi  a0, t3, 48           ; '0'
+000004C0:             ; puthex_out:
+000004C0: F7DFF0EF    ;         call  putc
+000004C4: FC0D1CE3    ;         bne   s10, zero, puthex_loop
+000004C8: 00012D03    ;         lw    s10, 0[sp]
+000004CC: 00412C83    ;         lw    s9, 4[sp]
+000004D0: 00812083    ;         lw    ra, 8[sp]
+000004D4: 00C10113    ;         addi  sp, sp, 12
+000004D8: 00008067    ;         ret
+000004DC:             ; 
+000004DC:             ; ; ---------------------------------------------------------------- strings
+000004DC: 41 43 53 20 ; banner: DEFB  "ACS lab board test: SW1-3 blue LEDs, SW4 haptic, SW5 beep, SW6 tone,", 13, 10
+000004E0: 6C 61 62 20 ; 
+000004E4: 62 6F 61 72 ; 
+000004E8: 64 20 74 65 ; 
+000004EC: 73 74 3A 20 ; 
+000004F0: 53 57 31 2D ; 
+000004F4: 33 20 62 6C ; 
+000004F8: 75 65 20 4C ; 
+000004FC: 45 44 73 2C ; 
+00000500: 20 53 57 34 ; 
+00000504: 20 68 61 70 ; 
+00000508: 74 69 63 2C ; 
+0000050C: 20 53 57 35 ; 
+00000510: 20 62 65 65 ; 
+00000514: 70 2C 20 53 ; 
+00000518: 57 36 20 74 ; 
+0000051C: 6F 6E 65 2C ; 
+00000520: 0D 0A       ; 
+00000522: 4A 31 20 6D ;         DEFB  "J1 moves the LED dot, J1 button clears LCD, J2 button low note,", 13, 10
+00000526: 6F 76 65 73 ; 
+0000052A: 20 74 68 65 ; 
+0000052E: 20 4C 45 44 ; 
+00000532: 20 64 6F 74 ; 
+00000536: 2C 20 4A 31 ; 
+0000053A: 20 62 75 74 ; 
+0000053E: 74 6F 6E 20 ; 
+00000542: 63 6C 65 61 ; 
+00000546: 72 73 20 4C ; 
+0000054A: 43 44 2C 20 ; 
+0000054E: 4A 32 20 62 ; 
+00000552: 75 74 74 6F ; 
+00000556: 6E 20 6C 6F ; 
+0000055A: 77 20 6E 6F ; 
+0000055E: 74 65 2C 0D ; 
+00000562: 0A          ; 
+00000563: 74 6F 75 63 ;         DEFB  "touch draws, GPIO port A -> port B, typing is echoed.", 13, 10, 0
+00000567: 68 20 64 72 ; 
+0000056B: 61 77 73 2C ; 
+0000056F: 20 47 50 49 ; 
+00000573: 4F 20 70 6F ; 
+00000577: 72 74 20 41 ; 
+0000057B: 20 2D 3E 20 ; 
+0000057F: 70 6F 72 74 ; 
+00000583: 20 42 2C 20 ; 
+00000587: 74 79 70 69 ; 
+0000058B: 6E 67 20 69 ; 
+0000058F: 73 20 65 63 ; 
+00000593: 68 6F 65 64 ; 
+00000597: 2E 0D 0A 00 ; 
+0000059B: 54 3D 00    ; s_temp: DEFB  "T=", 0
+0000059E: 20 4C 3D 00 ; s_light: DEFB " L=", 0
+000005A2: 20 48 3D 00 ; s_hall: DEFB  " H=", 0
+000005A6: 20 4A 31 3D ; s_joy:  DEFB  " J1=", 0
+000005AA: 00          ; 
+000005AB: 20 52 54 43 ; s_rtc:  DEFB  " RTC=", 0
+000005AF: 3D 00       ; 
+000005B1: 20 69 6E 73 ; s_ipms: DEFB  " instr/ms=", 0
+000005B5: 74 72 2F 6D ; 
+000005B9: 73 3D 00    ; 
+000005BC:             ; 
+
+Symbol Table: Labels
+: start                             00000000  Label
+: diag_loop                         0000009C  Label
+: loop                              000000FC  Label
+: buzzer_play                       00000140  Label
+: buzzer_done                       00000154  Label
+: audio_off                         00000188  Label
+: audio_done                        0000018C  Label
+: clear_done                        0000019C  Label
+: matrix_wait                       000001D0  Label
+: matrix_clear                      000001E4  Label
+: matrix_colour                     00000210  Label
+: matrix_done                       0000021C  Label
+: touch_done                        00000270  Label
+: echo_done                         00000290  Label
+: report_done                       000002A4  Label
+: report                            000002B4  Label
+: delay                             000003CC  Label
+: delay_wait                        000003D8  Label
+: lcd_rect                          000003E4  Label
+: lcd_rect_wait                     000003E8  Label
+: clear_lcd                         00000410  Label
+: putc                              0000043C  Label
+: putc_wait                         00000440  Label
+: puts                              00000450  Label
+: puts_loop                         00000460  Label
+: puts_end                          00000474  Label
+: puthex                            00000484  Label
+: puthex_loop                       0000049C  Label
+: puthex_digit                      000004BC  Label
+: puthex_out                        000004C0  Label
+: banner                            000004DC  Label
+: s_temp                            0000059B  Label
+: s_light                           0000059E  Label
+: s_hall                            000005A2  Label
+: s_joy                             000005A6  Label
+: s_rtc                             000005AB  Label
+: s_ipms                            000005B1  Label

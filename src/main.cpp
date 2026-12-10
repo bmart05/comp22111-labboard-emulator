@@ -24,6 +24,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <mutex>
 #include <thread>
 
 using namespace labboard;
@@ -90,16 +91,38 @@ void linkThread(Options::Link kind, Machine& machine, AppStatus& st) {
             server.serve();
             return;
         }
+        // Socket: each riscvemu shim (one per Bennett connection) is a client.
+        // The newest client wins: a new Bennett takes the board over and the
+        // previous connection is hung up, so a stale Bennett can never leave a
+        // new one waiting.
         SocketListener listener(defaultSocketPath());
         setLink(st, "waiting (" + listener.path() + ")");
+        std::mutex curMutex;
+        std::shared_ptr<Transport> current;
+        unsigned generation = 0;
         while (!st.quitRequested) {
-            auto t = listener.accept();
+            std::shared_ptr<Transport> t = listener.accept();
             if (!t) continue;
-            setLink(st, "connected via riscvemu shim");
-            ProtocolServer server(machine, *t);
-            server.serve();
-            st.bennettCommands += server.commandsHandled();
-            setLink(st, "disconnected; waiting (" + listener.path() + ")");
+            unsigned gen;
+            {
+                std::lock_guard lk(curMutex);
+                if (current) current->hangUp();
+                current = t;
+                gen = ++generation;
+            }
+            // Bennett expects a halted board it can load; it never sends Stop first.
+            machine.stop();
+            setLink(st, "Bennett connected (via riscvemu shim)");
+            std::thread([&, t, gen] {
+                ProtocolServer server(machine, *t);
+                server.serve();
+                st.bennettCommands += server.commandsHandled();
+                std::lock_guard lk(curMutex);
+                if (gen == generation) {
+                    current.reset();
+                    setLink(st, "disconnected; waiting (" + listener.path() + ")");
+                }
+            }).detach();
         }
     } catch (const std::exception& e) {
         setLink(st, std::string("link error: ") + e.what());

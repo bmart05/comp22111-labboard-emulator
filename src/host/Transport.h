@@ -14,6 +14,7 @@ public:
     virtual bool readExact(void* dst, size_t n) = 0;     // false on EOF / hang-up
     virtual bool writeAll(const void* src, size_t n) = 0;
     virtual std::string describe() const = 0;            // shown in the UI status bar
+    virtual void hangUp() {}                             // make a blocked readExact return false (any thread)
 
     template <typename T> bool read(T& v) { return readExact(&v, sizeof v); }
     template <typename T> bool write(T v) { return writeAll(&v, sizeof v); }
@@ -27,6 +28,7 @@ public:
     bool readExact(void* dst, size_t n) override;
     bool writeAll(const void* src, size_t n) override;
     std::string describe() const override { return what_; }
+    void hangUp() override;
 private:
     int rfd_, wfd_;
     std::string what_;

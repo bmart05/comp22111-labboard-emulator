@@ -23,6 +23,10 @@ FdTransport::~FdTransport() {
     if (wfd_ != rfd_) ::close(wfd_);
 }
 
+void FdTransport::hangUp() {
+    ::shutdown(rfd_, SHUT_RDWR);   // sockets: wakes a blocked read with EOF
+}
+
 bool FdTransport::readExact(void* dst, size_t n) {
     auto* p = static_cast<uint8_t*>(dst);
     while (n) {

@@ -3,7 +3,10 @@
 
 #include "Rv32Core.h"
 
+#include <cstring>
+
 #include "core/Board.h"
+#include "periph/SimpleDevices.h"
 
 namespace labboard {
 
@@ -115,6 +118,8 @@ StepEvent Rv32Core::trap(uint32_t cause, uint32_t tval, StepEvent ev) {
     return StepEvent::None;
 }
 
+Rv32Core::Rv32Core(Board& board) : board_(board), ram_(board.ram().bytes()) { reset(0); }
+
 StepResult Rv32Core::step() {
     StepResult res;
     nextPc_ = pc_ + 4;
@@ -124,7 +129,9 @@ StepResult Rv32Core::step() {
         pc_ = nextPc_;
         return res;
     }
-    const BusResult fetch = board_.read(pc_, AccessSize::Word);
+    BusResult fetch;
+    if (const uint8_t* p = ramPtr(pc_, 4)) std::memcpy(&fetch.value, p, 4);   // little-endian host
+    else fetch = board_.read(pc_, AccessSize::Word);
     res.cycles += fetch.stall;
     if (!fetch.ok) {
         res.event = trap(CAUSE_FETCH_FAULT, pc_, StepEvent::Fault);
@@ -253,7 +260,9 @@ bool Rv32Core::execLoad(uint32_t insn) {
     case 2: size = AccessSize::Word; break;
     default: return false;
     }
-    const BusResult r = board_.read(addr, size);
+    BusResult r;
+    if (const uint8_t* p = ramPtr(addr, static_cast<unsigned>(size))) std::memcpy(&r.value, p, static_cast<unsigned>(size));
+    else r = board_.read(addr, size);
     pendingStall_ += r.stall;
     // Undecoded addresses read 0 on the board (no bus error), so no fault here.
     uint32_t v = r.ok ? r.value : 0;
@@ -273,7 +282,11 @@ bool Rv32Core::execStore(uint32_t insn) {
     const uint32_t v = x_[rs2(insn)];
     uint32_t stall = 0;
     bool ok;
-    switch (funct3(insn)) {
+    const unsigned f3 = funct3(insn);
+    if (f3 <= 2) {
+        if (uint8_t* p = ramPtr(addr, 1u << f3)) { std::memcpy(p, &v, 1u << f3); return true; }
+    }
+    switch (f3) {
     case 0: ok = board_.write(addr, v & 0xff, AccessSize::Byte, &stall); break;
     case 1: ok = board_.write(addr, v & 0xffff, AccessSize::Half, &stall); break;
     case 2: ok = board_.write(addr, v, AccessSize::Word, &stall); break;

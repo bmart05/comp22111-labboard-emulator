@@ -14,7 +14,7 @@ class Board;
 
 class Rv32Core : public ICpu {
 public:
-    explicit Rv32Core(Board& board) : board_(board) { reset(0); }
+    explicit Rv32Core(Board& board);
 
     void reset(uint32_t pc = 0) override;
     StepResult step() override;   // fetch, decode, execute one instruction
@@ -39,7 +39,18 @@ private:
     // run controller can stop and show it in Bennett.
     StepEvent trap(uint32_t cause, uint32_t tval, StepEvent ev);
 
+    // RAM fast path: fetches and RAM loads/stores skip the bus (they are
+    // most of the work and RAM never stalls). Returns nullptr if `addr`
+    // (with `bytes` bytes) is not plainly inside RAM.
+    uint8_t* ramPtr(uint32_t addr, unsigned bytes) const {
+        addr &= 0x01FF'FFFF;                      // same decode as the bus
+        if (addr >= 0x100000) return nullptr;     // not the RAM window
+        const uint32_t off = addr & 0xFFFF;       // 64 KiB aliased
+        return off + bytes <= 0x10000 ? ram_ + off : nullptr;
+    }
+
     Board& board_;
+    uint8_t* ram_;
     std::array<uint32_t, 32> x_{};
     uint32_t pc_ = 0, nextPc_ = 0;
     uint32_t pendingStall_ = 0;     // bus stall cycles from this instruction's load/store

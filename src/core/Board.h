@@ -9,6 +9,7 @@
 #include "Bus.h"
 #include "BoardIo.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -69,6 +70,9 @@ public:
     // Accesses that no chip select decodes (e.g. the EMPTY slot at 0x170000).
     // The board has no bus error: such stores are dropped and loads read 0,
     // so the CPU carries on. These record it for the UI.
+    // Host wall-clock time in ns, kept current by the Machine; the timers
+    // read it (see Timer::timeSource).
+    std::atomic<uint64_t> hostTimeNs{0};
     uint64_t undecodedCount = 0;
     uint32_t lastUndecoded = 0;
     void noteUndecoded(uint32_t address) { ++undecodedCount; lastUndecoded = address; }

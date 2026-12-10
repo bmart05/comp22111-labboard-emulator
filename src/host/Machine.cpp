@@ -9,6 +9,7 @@ namespace labboard {
 
 namespace {
 constexpr uint32_t kEbreak = 0x00100073;
+constexpr uint64_t kTouchTickMin = 64;        // min cycles between ticks caused by device accesses
 constexpr uint64_t kTickEvery = 256;          // cycles between peripheral ticks when no device is touched
 constexpr uint64_t kBatchUnthrottled = 50'000; // instructions per lock when running flat out
 } // namespace
@@ -20,6 +21,8 @@ Machine::~Machine() { shutdown(); }
 void Machine::start() {
     if (thread_.joinable()) return;
     quit_ = false;
+    board_.hostTimeNs = Timer::steadyNowNs();
+    for (int i = 0; i < 2; ++i) board_.timer(i).timeSource = &board_.hostTimeNs;
     thread_ = std::thread(&Machine::threadMain, this);
 }
 
@@ -174,6 +177,7 @@ void Machine::threadMain() {
             // finish, the LED flush completes), in real time.
             {
                 std::lock_guard lk(board_.mutex());
+                board_.hostTimeNs = Timer::steadyNowNs();
                 flushTicks();
                 board_.tick(kClockHz / 1000);
             }
@@ -189,9 +193,15 @@ void Machine::threadMain() {
         {
             std::lock_guard lk(board_.mutex());
             const auto batchStart = clock::now();
+            board_.hostTimeNs = Timer::steadyNowNs();
             for (uint64_t i = 0; i < batch; ++i) {
-                // Never hold the board for more than ~2 ms: the UI and Bennett need it too.
-                if ((i & 1023) == 1023 && clock::now() - batchStart > std::chrono::milliseconds(2)) break;
+                if ((i & 1023) == 1023) {
+                    const auto t = clock::now();
+                    board_.hostTimeNs = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+                    // Never hold the board for more than ~2 ms: the UI and Bennett need it too.
+                    if (t - batchStart > std::chrono::milliseconds(2)) break;
+                }
                 const auto now = status_.load();
                 if (now != ProcessorStatus::Running && now != ProcessorStatus::BusyStepping) break;
 
@@ -206,7 +216,11 @@ void Machine::threadMain() {
                 const uint64_t c = uint64_t(r.cycles) * cyclesPerInstruction_;
                 cycles_ += c;
                 pendingTicks_ += c;
-                if (pendingTicks_ >= kTickEvery || board_.bus().takePeripheralTouched()) flushTicks();
+                // Bring devices up to date before the program can see them, but not on
+                // every access of a tight polling loop (that halves the emulated speed):
+                // a status bit that changes up to kTouchTickMin cycles late is invisible.
+                if (pendingTicks_ >= kTickEvery || (pendingTicks_ >= kTouchTickMin && board_.bus().takePeripheralTouched()))
+                    flushTicks();
 
                 if (r.event == StepEvent::None) ++steps_;
                 switch (r.event) {

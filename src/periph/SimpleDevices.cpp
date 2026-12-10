@@ -32,7 +32,8 @@ uint64_t Timer::steadyNowNs() {
 
 uint32_t Timer::counter() const {
     if (loaded_ == 0 || frequencyHz == 0) return loaded_;
-    const uint64_t elapsedNs = clock() - startNs_;
+    const uint64_t t = now();
+    const uint64_t elapsedNs = t > startNs_ ? t - startNs_ : 0;
     const auto ticks = static_cast<uint64_t>((static_cast<unsigned __int128>(elapsedNs) * frequencyHz) / 1'000'000'000u);
     return ticks >= loaded_ ? 0 : static_cast<uint32_t>(loaded_ - ticks);
 }
@@ -48,7 +49,7 @@ uint32_t Timer::read(uint32_t offset, AccessSize) {
 void Timer::write(uint32_t offset, uint32_t value, AccessSize) {
     if ((offset & 0xff) != 0x00) return;     // only the counter is writable
     loaded_ = value;                         // 0 stops it; non-zero (re)starts the countdown
-    startNs_ = clock();
+    startNs_ = now();
 }
 
 // --------------------------------------------------------------- UART ------

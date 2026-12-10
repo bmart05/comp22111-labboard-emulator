@@ -9,6 +9,7 @@
 #include "core/BoardIo.h"
 
 #include <array>
+#include <atomic>
 #include <deque>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ public:
     void write(uint32_t offset, uint32_t value, AccessSize size) override; // byte-lane store
     void clear();                                                      // zero all memory (Bennett reset)
     const uint8_t* data() const { return mem_.data(); }                // for the memory viewer
+    uint8_t* bytes() { return mem_.data(); }                           // CPU fast path
 private:
     std::array<uint8_t, kSize> mem_{};
 };
@@ -52,7 +54,12 @@ public:
     bool running() const { return counter() != 0; }
     uint32_t frequencyHz = kDefaultFrequencyHz;    // what 0x4 reports
     Clock clock = &steadyNowNs;                    // tests swap in a fake clock
+    // When set, the time is read from here instead of calling `clock`. The
+    // Machine keeps it current (every ~1000 instructions), because reading the
+    // host clock on every poll is slow on some PCs (HPET: ~1.3 us a call).
+    const std::atomic<uint64_t>* timeSource = nullptr;
 private:
+    uint64_t now() const { return timeSource ? timeSource->load(std::memory_order_relaxed) : clock(); }
     std::string name_;
     uint32_t loaded_ = 0;                          // value written to 0x0
     uint64_t startNs_ = 0;                         // when it was written

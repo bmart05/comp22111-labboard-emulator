@@ -1,0 +1,122 @@
+KMD
+00000000:             ; ; Demo for the lab board emulator (not coursework): exercises the LCD,
+00000000:             ; ; LED matrix, UART, switches and blue LED.
+00000000:             ; ; Build: riscasm -lk demo.kmd demo.s     Run: labboard --run demo.kmd
+00000000:             ; 
+00000000:             ; start:
+00000000: 00200437    ;         lui   s0, 0x200000          ; s0 = LCD base 0x200000
+00000004: 02042623    ;         sw    zero, 0x2C[s0]     ; software reset
+00000008: 128000EF    ;         jal   ra, wait_lcd
+0000000C: 00042C23    ;         sw    zero, 0x18[s0]     ; exit sleep
+00000010: 120000EF    ;         jal   ra, wait_lcd
+00000014: 00042E23    ;         sw    zero, 0x1C[s0]     ; RGB565
+00000018: 118000EF    ;         jal   ra, wait_lcd
+0000001C: 02042023    ;         sw    zero, 0x20[s0]     ; display on
+00000020: 110000EF    ;         jal   ra, wait_lcd
+00000024:             ; 
+00000024:             ;         ; background: dark blue rectangle over the whole screen
+00000024: 04042223    ;         sw    zero, 0x44[s0]     ; X1
+00000028: 13F00293    ;         addi  t0, zero, 319
+0000002C: 04542423    ;         sw    t0, 0x48[s0]       ; X2
+00000030: 04042623    ;         sw    zero, 0x4C[s0]     ; Y1
+00000034: 0EF00293    ;         addi  t0, zero, 239
+00000038: 04542823    ;         sw    t0, 0x50[s0]       ; Y2
+0000003C: 01000293    ;         addi  t0, zero, 0x0010
+00000040: 04542A23    ;         sw    t0, 0x54[s0]       ; colour
+00000044: 04042023    ;         sw    zero, 0x40[s0]     ; draw
+00000048: 0E8000EF    ;         jal   ra, wait_lcd
+0000004C:             ; 
+0000004C:             ;         ; three coloured bars
+0000004C: 02800493    ;         addi  s1, zero, 40       ; x
+00000050: 00010937    ;         lui   s2, 0x10000          ; colour 0xF800 (red)
+00000054: 80090913    ;         addi  s2, s2, -0x800
+00000058: 0B4000EF    ;         jal   ra, bar
+0000005C: 08200493    ;         addi  s1, zero, 130
+00000060: 7E000913    ;         addi  s2, zero, 0x7E0    ; green
+00000064: 0A8000EF    ;         jal   ra, bar
+00000068: 0DC00493    ;         addi  s1, zero, 220
+0000006C: 01F00913    ;         addi  s2, zero, 0x1F     ; blue
+00000070: 09C000EF    ;         jal   ra, bar
+00000074:             ; 
+00000074:             ;         ; LED matrix: a rainbow, index * 4
+00000074: 001309B7    ;         lui   s3, 0x130000          ; LED matrix base
+00000078: 00000313    ;         addi  t1, zero, 0        ; i
+0000007C: 04000393    ;         addi  t2, zero, 64
+00000080:             ; led_loop:
+00000080: 00231E13    ;         slli  t3, t1, 2
+00000084: 01C98EB3    ;         add   t4, s3, t3
+00000088: 00231F13    ;         slli  t5, t1, 2          ; colour = i*4
+0000008C: 11EEA023    ;         sw    t5, 0x100[t4]
+00000090: 00130313    ;         addi  t1, t1, 1
+00000094: FE7346E3    ;         blt   t1, t2, led_loop
+00000098: 00100293    ;         addi  t0, zero, 1
+0000009C: 0059A023    ;         sw    t0, 0[s3]          ; flush
+000000A0:             ; 
+000000A0:             ;         ; UART hello
+000000A0: 00120A37    ;         lui   s4, 0x120000
+000000A4: 00000313    ;         addi  t1, zero, 0
+000000A8:             ; hello_loop:
+000000A8: 00000FB7    ;         lui   t6, 0
+000000AC: 13CF8F93    ;         addi  t6, t6, msg
+000000B0: 006F8FB3    ;         add   t6, t6, t1
+000000B4: 000FC283    ;         lbu   t0, 0[t6]
+000000B8: 00028863    ;         beq   t0, zero, main_loop
+000000BC: 005A2623    ;         sw    t0, 0xC[s4]
+000000C0: 00130313    ;         addi  t1, t1, 1
+000000C4: FE5FF06F    ;         jal   zero, hello_loop
+000000C8:             ; 
+000000C8:             ;         ; forever: blue LED follows SW1 (bit 4); SW5 (bit 0) plays a note
+000000C8:             ; main_loop:
+000000C8: 00190AB7    ;         lui   s5, 0x190000
+000000CC: 000AA283    ;         lw    t0, 0[s5]
+000000D0: 0042D313    ;         srli  t1, t0, 4
+000000D4: 00137313    ;         andi  t1, t1, 1
+000000D8: 006AA223    ;         sw    t1, 4[s5]
+000000DC: 0012F393    ;         andi  t2, t0, 1
+000000E0: FE0384E3    ;         beq   t2, zero, main_loop
+000000E4: 001D0B37    ;         lui   s6, 0x1D0000
+000000E8: 008B2E03    ;         lw    t3, 8[s6]
+000000EC: FC0E1EE3    ;         bne   t3, zero, main_loop
+000000F0: 02200E13    ;         addi  t3, zero, 34       ; A4
+000000F4: 01CB2023    ;         sw    t3, 0[s6]
+000000F8: 0C800E13    ;         addi  t3, zero, 200      ; ms
+000000FC: 01CB2223    ;         sw    t3, 4[s6]
+00000100: 00100E13    ;         addi  t3, zero, 1
+00000104: 01CB2423    ;         sw    t3, 8[s6]
+00000108: FC1FF06F    ;         jal   zero, main_loop
+0000010C:             ; 
+0000010C:             ; ; draw a 60x120 bar at x=s1 in colour s2
+0000010C:             ; bar:
+0000010C: 04942223    ;         sw    s1, 0x44[s0]
+00000110: 03B48293    ;         addi  t0, s1, 59
+00000114: 04542423    ;         sw    t0, 0x48[s0]
+00000118: 03C00293    ;         addi  t0, zero, 60
+0000011C: 04542623    ;         sw    t0, 0x4C[s0]
+00000120: 0B300293    ;         addi  t0, zero, 179
+00000124: 04542823    ;         sw    t0, 0x50[s0]
+00000128: 05242A23    ;         sw    s2, 0x54[s0]
+0000012C: 04042023    ;         sw    zero, 0x40[s0]
+00000130:             ; wait_lcd:
+00000130: 00042283    ;         lw    t0, 0[s0]
+00000134: FE029EE3    ;         bne   t0, zero, wait_lcd
+00000138: 00008067    ;         jalr  zero, 0[ra]
+0000013C:             ; 
+0000013C: 48 65 6C 6C ; msg:    DEFB  "Hello from the emulated lab board!", 10, 0
+00000140: 6F 20 66 72 ; 
+00000144: 6F 6D 20 74 ; 
+00000148: 68 65 20 65 ; 
+0000014C: 6D 75 6C 61 ; 
+00000150: 74 65 64 20 ; 
+00000154: 6C 61 62 20 ; 
+00000158: 62 6F 61 72 ; 
+0000015C: 64 21 0A 00 ; 
+00000160:             ; 
+
+Symbol Table: Labels
+: start                             00000000  Label
+: led_loop                          00000080  Label
+: hello_loop                        000000A8  Label
+: main_loop                         000000C8  Label
+: bar                               0000010C  Label
+: wait_lcd                          00000130  Label
+: msg                               0000013C  Label

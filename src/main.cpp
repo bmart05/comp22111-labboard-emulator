@@ -1,0 +1,146 @@
+// labboard: emulator of the COMP22111 ACS lab board.
+//
+//   labboard                  open the board window; Bennett can attach via the
+//                             riscvemu shim (unix socket)
+//   labboard prog.kmd         ...and load a program (add --run to start it)
+//   labboard --stdio          speak Bennett's protocol on stdin/stdout (what
+//                             the shim runs when no window is open)
+//   labboard --pty            expose a fake serial port (~/.local/share/labboard/ttyLABBOARD)
+//   --headless                no window (for tests / CI)
+//   --speed <Hz|0>            emulated clock, default 50000000; 0 = unlimited
+//   --cpi <n>                 clock cycles per instruction, default 1
+
+#include "core/Board.h"
+#include "cpu/Rv32Core.h"
+#include "host/Machine.h"
+#include "host/ProgramLoader.h"
+#include "host/ProtocolServer.h"
+#include "host/Transport.h"
+#include "ui/App.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+
+using namespace labboard;
+
+namespace {
+
+struct Options {
+    enum class Link { Socket, Stdio, Pty } link = Link::Socket;
+    bool headless = false;
+    bool run = false;
+    uint64_t speedHz = 50'000'000;
+    uint32_t cpi = 1;
+    std::string program;
+    std::string screenshot;
+};
+
+void usage() {
+    std::fprintf(stderr,
+                 "usage: labboard [--stdio | --pty] [--headless] [--speed HZ] [--cpi N] [--run] [program.kmd|.bin]\n");
+}
+
+bool parse(int argc, char** argv, Options& o) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+        if (a == "--stdio") o.link = Options::Link::Stdio;
+        else if (a == "--pty") o.link = Options::Link::Pty;
+        else if (a == "--headless") o.headless = true;
+        else if (a == "--run") o.run = true;
+        else if (a == "--speed") { const char* v = next(); if (!v) return false; o.speedHz = std::strtoull(v, nullptr, 0); }
+        else if (a == "--cpi") { const char* v = next(); if (!v) return false; o.cpi = static_cast<uint32_t>(std::strtoul(v, nullptr, 0)); }
+        else if (a == "--screenshot") { const char* v = next(); if (!v) return false; o.screenshot = v; }
+        else if (a == "-h" || a == "--help") return false;
+        else if (!a.empty() && a[0] == '-') { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return false; }
+        else o.program = a;
+    }
+    return true;
+}
+
+void setLink(AppStatus& st, std::string s) {
+    std::lock_guard lk(st.mutex);
+    st.link = std::move(s);
+}
+
+// Runs the Bennett side on its own thread: accept a connection, serve it,
+// repeat (or quit, for stdio, when Bennett closes the pipe).
+void linkThread(Options::Link kind, Machine& machine, AppStatus& st) {
+    try {
+        if (kind == Options::Link::Stdio) {
+            auto t = makeStdioTransport();
+            setLink(st, t->describe());
+            ProtocolServer server(machine, *t);
+            std::thread counter([&] { while (!st.quitRequested) { st.bennettCommands = server.commandsHandled(); std::this_thread::sleep_for(std::chrono::milliseconds(100)); } });
+            server.serve();
+            setLink(st, "Bennett disconnected");
+            st.quitRequested = true;   // Bennett owns our lifetime in this mode
+            counter.join();
+            return;
+        }
+        if (kind == Options::Link::Pty) {
+            auto t = makePtyTransport(defaultPtyLink());
+            setLink(st, t->describe());
+            ProtocolServer server(machine, *t);
+            server.serve();
+            return;
+        }
+        SocketListener listener(defaultSocketPath());
+        setLink(st, "waiting (" + listener.path() + ")");
+        while (!st.quitRequested) {
+            auto t = listener.accept();
+            if (!t) continue;
+            setLink(st, "connected via riscvemu shim");
+            ProtocolServer server(machine, *t);
+            server.serve();
+            st.bennettCommands += server.commandsHandled();
+            setLink(st, "disconnected; waiting (" + listener.path() + ")");
+        }
+    } catch (const std::exception& e) {
+        setLink(st, std::string("link error: ") + e.what());
+        std::fprintf(stderr, "labboard: %s\n", e.what());
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    Options opt;
+    if (!parse(argc, argv, opt)) { usage(); return 2; }
+
+    Board board;
+    Rv32Core cpu(board);
+    Machine machine(board, cpu);
+    machine.setSpeedHz(opt.speedHz);
+    machine.setCyclesPerInstruction(opt.cpi);
+
+    if (!opt.program.empty()) {
+        LoadResult r = loadProgram(board, opt.program);
+        if (!r.ok) { std::fprintf(stderr, "labboard: %s\n", r.error.c_str()); return 1; }
+        std::fprintf(stderr, "labboard: loaded %u bytes from %s\n", r.bytes, opt.program.c_str());
+    }
+    machine.start();
+    if (opt.run) machine.run();
+
+    AppStatus status;
+    // The link thread blocks in read()/accept(); it is detached and dies with the process.
+    std::thread(linkThread, opt.link, std::ref(machine), std::ref(status)).detach();
+
+    int rc = 0;
+    if (opt.headless) {
+        while (!status.quitRequested) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    } else {
+        App app(board, &machine, status);
+        if (!app.init("ACS Lab Board emulator")) return 1;
+        if (!opt.screenshot.empty()) app.screenshotTo(opt.screenshot, 2.0);
+        rc = app.run();
+    }
+    machine.shutdown();
+    if (opt.link == Options::Link::Socket) std::remove(defaultSocketPath().c_str());
+    std::_Exit(rc);   // don't wait for the detached link thread
+}

@@ -15,6 +15,20 @@
 
 namespace labboard {
 
+// The board lock. Same as std::mutex, plus a count of threads waiting for it,
+// so the emulation thread can hand the board over the moment the UI or Bennett
+// wants it, and otherwise keep running without pausing between batches.
+class BoardMutex {
+public:
+    void lock() { waiting_.fetch_add(1, std::memory_order_relaxed); m_.lock(); waiting_.fetch_sub(1, std::memory_order_relaxed); }
+    void unlock() { m_.unlock(); }
+    bool try_lock() { return m_.try_lock(); }
+    bool contended() const { return waiting_.load(std::memory_order_relaxed) > 0; }
+private:
+    std::mutex m_;
+    std::atomic<int> waiting_{0};
+};
+
 class Ram;
 class Timer;
 class Uart;
@@ -88,7 +102,7 @@ public:
 
     // One lock for the whole board. The emulation thread holds it while it
     // executes a batch of instructions; the UI holds it while it copies state.
-    std::mutex& mutex() { return mutex_; }
+    BoardMutex& mutex() { return mutex_; }
 
     Bus& bus() { return bus_; }
 
@@ -108,7 +122,7 @@ public:
     Lcd& lcd() { return *lcd_; }
 
 private:
-    std::mutex mutex_;
+    BoardMutex mutex_;
     BoardInputs inputs_;
     Bus bus_;
 

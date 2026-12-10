@@ -239,8 +239,6 @@ void Machine::threadMain() {
         }
 
         // Throttle: sleep until wall-clock time catches up with emulated time.
-        // std::mutex is not fair, so even when we are behind we pause briefly
-        // between batches; otherwise the UI thread can starve waiting for the lock.
         bool slept = false;
         if (hz) {
             const double emulated = double(cycles_ - epochCycles) / double(hz);
@@ -255,7 +253,12 @@ void Machine::threadMain() {
                 epochCycles = cycles_;
             }
         }
-        if (!slept) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        // std::mutex is not fair: if another thread is waiting for the board,
+        // step aside until it has had it, otherwise carry straight on (a fixed
+        // sleep here cost ~20% of the emulated speed).
+        if (!slept) {
+            for (int spins = 0; board_.mutex().contended() && spins < 2000; ++spins) std::this_thread::yield();
+        }
     }
 }
 

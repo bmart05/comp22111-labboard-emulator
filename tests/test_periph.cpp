@@ -69,17 +69,23 @@ TEST(led_matrix_shows_frame_only_after_flush) {
 TEST(lcd_rect_and_pixels) {
     Board b;
     const uint32_t L = addr::Lcd;
+    constexpr int W = Lcd::kWidth;   // 240: rows of 240 pixels, per the spec
+    EXPECT_EQ(W, 240);
     wr(b, L + 0x44, 10); wr(b, L + 0x48, 12); wr(b, L + 0x4C, 20); wr(b, L + 0x50, 21); wr(b, L + 0x54, 0xF800);
+    wr(b, L + 0x40, 0);                                       // bit 0 clear: ignored
+    EXPECT_EQ(rd(b, L), 0u);
     wr(b, L + 0x40, 1);
     EXPECT_EQ(rd(b, L), 1u);                                  // busy
-    EXPECT_EQ(b.lcd().pixels[20 * 320 + 10], 0xF800u);
-    EXPECT_EQ(b.lcd().pixels[21 * 320 + 12], 0xF800u);
-    EXPECT_EQ(b.lcd().pixels[22 * 320 + 12], 0u);
-    wr(b, L + 0x100 + (40 + 53 * 320) * 4, 0x07E0);           // dropped: still busy
-    EXPECT_EQ(b.lcd().droppedWhileBusy, 1u);
-    b.tick(1'000'000);
-    wr(b, L + 0x100 + (40 + 53 * 320) * 4, 0x07E0);
-    EXPECT_EQ(b.lcd().pixels[53 * 320 + 40], 0x07E0u);
+    EXPECT_EQ(b.lcd().pixels[20 * W + 10], 0xF800u);
+    EXPECT_EQ(b.lcd().pixels[21 * W + 12], 0xF800u);
+    EXPECT_EQ(b.lcd().pixels[22 * W + 12], 0u);
+    // A pixel write while busy waits (stalls) and then runs; it is not dropped.
+    uint32_t stall = 0;
+    b.write(L + 0x100 + (40 + 53 * W) * 4, 0x07E0, AccessSize::Word, &stall);
+    EXPECT_TRUE(stall > 0u);
+    EXPECT_EQ(b.lcd().pixels[53 * W + 40], 0x07E0u);
+    EXPECT_EQ(b.lcd().droppedWhileBusy, 0u);
+    wr(b, L + 0x24, 5);                                       // read-only register: ignored
 }
 
 TEST(switches_bits) {
@@ -87,8 +93,69 @@ TEST(switches_bits) {
     b.inputs().switches[0] = true;   // SW1
     b.inputs().switches[4] = true;   // SW5
     b.inputs().joystickButtons[1] = true;
-    wr(b, addr::Switches + 4, 1);    // blue LED
-    EXPECT_EQ(rd(b, addr::Switches), (1u << 4) | (1u << 0) | (1u << 9) | (1u << 11));
+    wr(b, addr::Switches + 4, 5);    // blue LEDs 1 and 3
+    EXPECT_EQ(rd(b, addr::Switches), (1u << 4) | (1u << 0) | (1u << 9) | (1u << 11) | (1u << 13));
+    EXPECT_EQ(rd(b, addr::Switches + 4), 5u);
+}
+
+TEST(uart_single_byte_registers) {
+    Board b;
+    const uint32_t U = addr::Uart;
+    EXPECT_EQ(rd(b, U + 0x0), 1u);          // TX ready
+    wr(b, U + 0x4, 'H');
+    EXPECT_EQ(rd(b, U + 0x0), 0u);          // busy for one character time
+    EXPECT_EQ(rd(b, U + 0x4), uint32_t('H'));
+    wr(b, U + 0x4, 'X');                    // didn't wait: dropped
+    EXPECT_EQ(b.uart().txDroppedWhileBusy, 1u);
+    b.tick(Uart::kCharCycles);
+    EXPECT_EQ(rd(b, U + 0x0), 1u);
+    EXPECT_TRUE(b.uart().txLog == "H");
+    // RX: one byte per character time, status cleared by reading it
+    b.uart().hostSend('a'); b.uart().hostSend('b');
+    EXPECT_EQ(rd(b, U + 0x8), 0u);
+    b.tick(Uart::kCharCycles);
+    EXPECT_EQ(rd(b, U + 0x8), 1u);
+    EXPECT_EQ(rd(b, U + 0x8), 0u);          // cleared by the previous read
+    EXPECT_EQ(rd(b, U + 0xC), uint32_t('a'));
+    b.tick(Uart::kCharCycles);
+    EXPECT_EQ(rd(b, U + 0x8), 1u);
+    EXPECT_EQ(rd(b, U + 0xC), uint32_t('b'));
+    b.uart().hostSend('c'); b.uart().hostSend('d');
+    b.tick(2 * Uart::kCharCycles);          // program too slow: 'c' overwritten
+    EXPECT_EQ(rd(b, U + 0xC), uint32_t('d'));
+    EXPECT_EQ(b.uart().rxOverruns, 1u);
+}
+
+TEST(gpio_registers) {
+    Board b;
+    const uint32_t G = addr::Gpio;
+    EXPECT_EQ(rd(b, G + 0x4), 0xFFFFu);     // all inputs after reset
+    b.gpio().external = 0x0800;             // something drives port B pin 3 high
+    EXPECT_EQ((rd(b, G + 0x8) >> 11) & 1, 1u);
+    wr(b, G + 0x4, 0x0001);                 // pin 0 input, rest outputs
+    wr(b, G + 0xC, 0x0002);                 // set pin 1
+    EXPECT_EQ(rd(b, G + 0x0), 0x0002u);
+    EXPECT_EQ(rd(b, G + 0x8) & 0x0802, 0x0002u);   // pin 11 is now an output driven low
+    wr(b, G + 0x10, 0x0002);                // clear pin 1
+    EXPECT_EQ(rd(b, G + 0x0), 0u);
+}
+
+TEST(debug_monitor_constants_and_stalls) {
+    Board b;
+    const uint32_t D = addr::Debug;
+    EXPECT_EQ(rd(b, D + 0x14), 500000u);
+    EXPECT_EQ(rd(b, D + 0x18), 50000000u);
+    (void)rd(b, addr::Sensors);             // temperature read stalls on I2C (slot 15)
+    EXPECT_TRUE(rd(b, D + 0x40 + 4 * 15) > 0u);
+    wr(b, D, 2);                            // clear longest-stall records
+    EXPECT_EQ(rd(b, D + 0x40 + 4 * 15), 0u);
+}
+
+TEST(led_matrix_ignores_frame_writes_while_flushing) {
+    Board b;
+    wr(b, addr::LedMatrix, 1);
+    wr(b, addr::LedMatrix + 0x100, 0x10);
+    EXPECT_EQ(rd(b, addr::LedMatrix + 0x100), 0xFFu);
 }
 
 TEST(sensor_encodings) {

@@ -17,7 +17,7 @@ map and peripherals, shows them in a window, and can be driven by **Bennett**
                                      ┌─────────▼─┐   ┌──▼──────────────────────┐
                                      │  ICpu     │──►│ Board = Bus + devices    │
                                      │ (Rv32Core)│   │ RAM Timer UART LEDmatrix │
-                                     └───────────┘   │ LCD Touch I2C RTC Audio  │
+                                     └───────────┘   │ LCD Touch GPIO Debug RTC │
                                                      │ Joystick Buzzer Sensors… │
                                                      └──────────▲───────────────┘
                                                                 │ draws / clicks
@@ -39,7 +39,7 @@ map and peripherals, shows them in a window, and can be driven by **Bennett**
 | `include/labboard` | `labboard.h`, the C API for other emulators | core, ui |
 | `tools` | `riscvemu-shim`: stands in for Bennett's `riscvemu` and forwards to the board window | none |
 | `scripts` | `bennett-labboard.sh`: builds a symlinked copy of Bennett that uses the shim | none |
-| `tests` | Protocol conformance (ported from the firmware gtest cases), peripheral and CPU tests | everything but ui |
+| `tests` | Protocol tests (byte sequences checked against Bennett's own code, which is big-endian; the firmware gtest suite assumes little-endian and does not match Bennett), peripheral and CPU tests | everything but ui |
 
 The layering is the main design choice. `core` + `periph` know nothing about
 CPUs, Bennett or windows. That is what lets a different emulator reuse them.
@@ -62,9 +62,9 @@ CPUs, Bennett or windows. That is what lets a different emulator reuse them.
   - `mutex()`: one lock. The emulation thread holds it per instruction batch, and the UI holds it per frame.
 
 ### periph
-- `SimpleDevices.h`: `Ram` (64 KiB aliased), `Timer` x2 (2026 spec countdown: write a non-zero count to 0x0, it counts down to 0 in real time at the rate 0x4 reports, 1 MHz by default), `Uart` (FIFO to UI console), `Haptic`, `Switches` (SW1-8, joystick buttons, blue LED), `Joystick` (4 ADC channels), `Sensors` (temp/LDR/Hall encodings).
-- `DisplayDevices.h`: `LedMatrix` (frame buffer + flush; the LEDs change only when a flush completes, like the real Grove matrix), `Lcd` (320x240 RGB565 framestore, init commands, rectangle engine, busy status), `LcdTouch` (FT6x06 registers synthesised from mouse input).
-- `SoundAndI2c.h`: `Buzzer` (note 1..85, duration countdown), `AudioDac` (32-sample table, period, amplitude, phase), `Rtc` (DS1388 BCD registers seeded from PC time), `I2cController` x2 (generic register-level I2C model).
+- `SimpleDevices.h`: `Ram` (64 KiB aliased), `Timer` x2 (2026 spec countdown: write a non-zero count to 0x0, it counts down to 0 in real time at the rate 0x4 reports, 1 MHz by default), `Uart` (2026 layout: 0x0 TX ready, 0x4 TX data, 0x8 RX status cleared on read, 0xC RX data; single-byte registers at 115200 baud, overruns counted), `Haptic`, `Switches` (SW1-8 push buttons, joystick buttons, three blue LEDs), `Joystick` (4 ADC channels), `Sensors` (temp/LDR/Hall encodings; temp and LDR reads stall like I2C), `Gpio` (16 pins, direction/set/clear), `Debug` (stall monitor: clock constants, instruction counts, longest stall per slot).
+- `DisplayDevices.h`: `LedMatrix` (frame buffer + flush; the LEDs change only when a flush completes, like the real Grove matrix), `Lcd` (portrait 240x320 RGB565 framestore, rows of 240 as in the spec; init commands, rectangle engine, busy status; pixel accesses while busy stall until idle), `LcdTouch` (FT6x06 registers synthesised from mouse input).
+- `SoundAndI2c.h`: `Buzzer` (note 1..85, duration countdown, note 0 stops), `AudioDac` (32-sample table, period, amplitude, phase, data round-trip register), `Rtc` (DS1388 BCD registers seeded from PC time; a second write while one is pending stalls).
 
 Each device keeps the hardware's **busy delays** (I2C/SPI transfer time). A program that forgets to poll a status register then fails in the emulator the same way it would on the board.
 
@@ -94,10 +94,14 @@ Bennett's RISC-V module has two back ends:
 
 Route 1 needs no root access. `scripts/bennett-labboard.sh` makes `~/.local/share/labboard/bennett/`, a symlink copy of `/opt/bennett/bin` in which `riscvemu` is our `riscvemu-shim`. The shim connects stdin and stdout to the board window's socket if one is open, and otherwise starts `labboard --stdio` with its own window. `/opt/bennett` is never modified.
 
-Route 2 (`labboard --pty`) creates a pseudo-terminal that behaves like the board's serial port. Bennett only looks in `/dev/serial/by-id`, so this route needs a one-off root symlink. It is mainly for the firmware's gtest suite and other serial tools.
+Route 2 (`labboard --pty`) creates a pseudo-terminal that behaves like the board's serial port. Bennett only looks in `/dev/serial/by-id`, so this route needs a one-off root symlink. It is mainly for other serial tools.
 
 ## Threads
 
 - **UI thread** (main): SDL events and drawing. It locks the board per frame.
 - **Emulation thread** (`Machine`): runs the CPU and locks the board per batch.
 - **Link thread**: `ProtocolServer::serve()` blocks on the transport and calls `Machine`, which is thread-safe.
+
+## Spec source
+
+Register behaviour follows the 2026 ACS Lab Board Peripheral Reference (Canvas PDF). Where it is silent, the course Verilog is used. Known gaps: the timer frequency at 0x4 is not given in the spec (the emulator reports 1 MHz), and the debug monitor's watchdog never fires because emulated I2C buses never hang.

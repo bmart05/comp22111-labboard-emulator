@@ -18,8 +18,8 @@ Board::Board() {
     uart_ = std::make_unique<Uart>();
     ledMatrix_ = std::make_unique<LedMatrix>();
     touch_ = std::make_unique<LcdTouch>(inputs_);
-    i2c_[0] = std::make_unique<I2cController>("I2C 2");
-    i2c_[1] = std::make_unique<I2cController>("I2C 3 (HS)");
+    gpio_ = std::make_unique<Gpio>();
+    debug_ = std::make_unique<Debug>();
     haptic_ = std::make_unique<Haptic>();
     switches_ = std::make_unique<Switches>(inputs_);
     rtc_ = std::make_unique<Rtc>();
@@ -35,8 +35,8 @@ Board::Board() {
     bus_.attach(*uart_, addr::Uart, kWindow);
     bus_.attach(*ledMatrix_, addr::LedMatrix, kWindow);
     bus_.attach(*touch_, addr::Touch, kWindow);
-    bus_.attach(*i2c_[0], addr::I2c2, kWindow);
-    bus_.attach(*i2c_[1], addr::I2c3, kWindow);
+    bus_.attach(*gpio_, addr::Gpio, kWindow);
+    bus_.attach(*debug_, addr::Debug, kWindow);
     bus_.attach(*haptic_, addr::Haptic, kWindow);
     bus_.attach(*switches_, addr::Switches, kWindow);
     bus_.attach(*rtc_, addr::Rtc, kWindow);
@@ -50,6 +50,16 @@ Board::Board() {
 }
 
 Board::~Board() = default;
+
+void Board::noteStall(uint32_t address, uint32_t cycles) {
+    // Slot numbers are the memory-map indices: 0 RAM, 1..7 = 0x10_0000..0x16_0000,
+    // 8 LCD, 9..15 = 0x18_0000..0x1E_0000.
+    address &= 0x01FF'FFFF;
+    unsigned slot = 0;
+    if (address >= addr::Lcd) slot = 8;
+    else if (address >= 0x100000) slot = ((address - 0x100000) >> 16) + 1;
+    debug_->noteStall(slot, cycles);
+}
 
 void Board::tick(uint64_t cycles) { bus_.tick(cycles); }
 

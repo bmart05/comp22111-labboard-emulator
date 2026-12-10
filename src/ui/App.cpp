@@ -19,6 +19,8 @@
 
 namespace labboard {
 
+namespace { constexpr float kBoardSideColumn = 480.0f; }   // LED matrix, indicators, switches, joysticks
+
 namespace {
 
 const char* statusName(ProcessorStatus s) {
@@ -78,7 +80,7 @@ bool App::init(const char* title) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return false;
     }
-    window_ = SDL_CreateWindow(title, 1400, 900, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    window_ = SDL_CreateWindow(title, 1600, 900, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!window_) { std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
     renderer_ = SDL_CreateRenderer(window_, nullptr);
     if (!renderer_) { std::fprintf(stderr, "SDL_CreateRenderer: %s\n", SDL_GetError()); return false; }
@@ -168,7 +170,11 @@ void App::frame() {
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
     const float statusH = ImGui::GetFrameHeightWithSpacing();
-    const float leftW = Lcd::kWidth * lcdScale_ + ImGui::GetStyle().WindowPadding.x * 2 + 8;
+    // The LCD is portrait (240x320): scale it to fill the window height, and
+    // put the rest of the board in a column beside it.
+    const float lcdAvailH = vp->WorkSize.y - statusH - ImGui::GetTextLineHeightWithSpacing() - 40;
+    lcdScale_ = std::clamp(std::floor(lcdAvailH / Lcd::kHeight * 4) / 4, 1.0f, 3.0f);
+    const float leftW = Lcd::kWidth * lcdScale_ + kBoardSideColumn + ImGui::GetStyle().WindowPadding.x * 2 + 30;
     ImGui::BeginChild("board", ImVec2(leftW, -statusH), ImGuiChildFlags_Borders);
     drawBoardPanel();
     ImGui::EndChild();
@@ -194,8 +200,11 @@ void App::handleKeyboard() {
 // ------------------------------------------------------------- board side --
 
 void App::drawBoardPanel() {
+    ImGui::BeginGroup();
     drawLcd();
-    ImGui::Spacing();
+    ImGui::EndGroup();
+    ImGui::SameLine(0, 20);
+    ImGui::BeginGroup();
     ImGui::BeginGroup();
     drawLedMatrix();
     ImGui::EndGroup();
@@ -207,6 +216,7 @@ void App::drawBoardPanel() {
     drawSwitches();
     ImGui::Separator();
     drawJoysticks();
+    ImGui::EndGroup();
 }
 
 void App::uploadLcdTexture() {
@@ -225,7 +235,7 @@ void App::drawLcd() {
         std::lock_guard lk(board_.mutex());
         on = board_.lcd().displayOn; sleeping = board_.lcd().sleeping; dropped = board_.lcd().droppedWhileBusy;
     }
-    ImGui::TextUnformatted("LCD 320x240 (click/drag to touch)");
+    ImGui::TextUnformatted("LCD 240x320 (click/drag to touch)");
     const ImVec2 size(Lcd::kWidth * lcdScale_, Lcd::kHeight * lcdScale_);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("lcd", size);
@@ -286,11 +296,12 @@ void App::drawLedMatrix() {
 }
 
 void App::drawIndicators() {
-    bool blue, haptic, buzz, dac;
+    uint32_t blue;
+    bool haptic, buzz, dac;
     uint32_t note, rtcH, rtcM, rtcS;
     {
         std::lock_guard lk(board_.mutex());
-        blue = board_.switches().blueLed;
+        blue = board_.switches().blueLeds;
         haptic = board_.haptic().on;
         buzz = board_.buzzer().playing;
         note = board_.buzzer().note;
@@ -305,7 +316,11 @@ void App::drawIndicators() {
         ImGui::SameLine();
         ImGui::Text("%s%s", label, extra);
     };
-    row("Blue LED", 0x3080ff, blue);
+    for (int i = 0; i < 3; ++i) {
+        char label[16];
+        std::snprintf(label, sizeof label, "Blue LED %d", i + 1);
+        row(label, 0x3080ff, (blue >> i) & 1);
+    }
     // Shake the label when the haptic motor runs.
     if (haptic) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::sin(ImGui::GetTime() * 60.0) * 2.0f);
     row("Haptic motor", 0xffa020, haptic);
@@ -488,7 +503,7 @@ void App::drawSensorsTab() {
     auto& in = board_.inputs();
     ImGui::SliderFloat("Temperature (C)", &in.temperatureC, -20.0f, 60.0f, "%.3f");
     int light = in.light;
-    if (ImGui::SliderInt("Light (LDR, 14-bit)", &light, 0, 0x3fff)) in.light = static_cast<uint16_t>(light);
+    if (ImGui::SliderInt("Light (LDR, 0-1023)", &light, 0, 1023)) in.light = static_cast<uint16_t>(light);
     ImGui::Checkbox("Magnet near Hall sensor", &in.magnetNear);
     ImGui::Separator();
     auto& rtc = board_.rtc();
@@ -512,6 +527,37 @@ void App::drawDevicesTab() {
             ImGui::Text("Timer %d @%06x  counter %10u  (%.3f s left)  %u Hz%s", i, i ? addr::Timer1 : addr::Timer0, c,
                         t.frequencyHz ? double(c) / t.frequencyHz : 0.0, t.frequencyHz, c ? "  counting" : "");
         }
+    }
+    if (ImGui::CollapsingHeader("GPIO", ImGuiTreeNodeFlags_DefaultOpen)) {
+        Gpio& g = board_.gpio();
+        const uint16_t pins = g.pins();
+        ImGui::TextUnformatted("Pins: filled = high. Click an input pin to drive it from outside.");
+        for (int port = 0; port < 2; ++port) {
+            ImGui::Text("Port %c", port ? 'B' : 'A');
+            for (int i = 0; i < 8; ++i) {
+                const int bit = port * 8 + i;
+                const bool input = (g.direction >> bit) & 1;
+                const bool high = (pins >> bit) & 1;
+                ImGui::SameLine();
+                ImGui::PushID(bit);
+                ImGui::PushStyleColor(ImGuiCol_Button, high ? ImVec4(0.9f, 0.75f, 0.2f, 1) : ImVec4(0.25f, 0.27f, 0.3f, 1));
+                char label[8];
+                std::snprintf(label, sizeof label, "%s%d", input ? "i" : "o", i);
+                if (ImGui::Button(label, ImVec2(30, 0)) && input) g.external ^= static_cast<uint16_t>(1u << bit);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("bit %d, %s, %s", bit, input ? "input (click to toggle)" : "output (driven by the program)", high ? "high" : "low");
+                ImGui::PopStyleColor();
+                ImGui::PopID();
+            }
+        }
+    }
+    if (ImGui::CollapsingHeader("UART / debug monitor")) {
+        Uart& u = board_.uart();
+        ImGui::Text("UART: RX overruns %llu, TX writes while busy %llu, %zu bytes queued from host",
+                    static_cast<unsigned long long>(u.rxOverruns), static_cast<unsigned long long>(u.txDroppedWhileBusy), u.incoming.size());
+        Debug& d = board_.debug();
+        ImGui::Text("Debug: %llu instructions, processor %u kHz, %u instr/ms",
+                    static_cast<unsigned long long>(d.instructions), d.processorKHz, d.instrPerMs);
     }
     if (ImGui::CollapsingHeader("LCD", ImGuiTreeNodeFlags_DefaultOpen)) {
         Lcd& l = board_.lcd();

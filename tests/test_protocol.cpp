@@ -3,6 +3,8 @@
 
 #include "Test.h"
 
+#include <chrono>
+
 #include "core/Board.h"
 #include "cpu/Rv32Core.h"
 #include "host/Machine.h"
@@ -141,7 +143,7 @@ TEST(protocol_features_uart_terminal_and_magic) {
     EXPECT_EQ(b.r8(), 0xf0u); EXPECT_EQ(b.r8(), 0x0du);
     EXPECT_EQ(b.r32(), 0xdeadbeefu);
     // program writes 'A' to the UART; Bennett's terminal reads it
-    b.board.write(0x120000 + 0xC, 'A', AccessSize::Word);
+    b.board.write(0x120000 + 0x4, 'A', AccessSize::Word);
     b.w8(0x10); b.w8(0);
     EXPECT_EQ(b.r8(), 0xffu);
     EXPECT_EQ(b.r8(), uint8_t('A'));
@@ -149,6 +151,11 @@ TEST(protocol_features_uart_terminal_and_magic) {
     // key typed in Bennett's terminal reaches the program
     b.w8(0x11); b.w8(0); b.w8('z');
     EXPECT_EQ(b.r8(), 0xffu);
-    EXPECT_EQ(b.board.read(0x120000 + 0x8, AccessSize::Word).value, uint32_t('z'));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));   // one character time on the wire
+    {
+        std::lock_guard lk(b.board.mutex());
+        EXPECT_EQ(b.board.read(0x120000 + 0x8, AccessSize::Word).value, 1u);
+        EXPECT_EQ(b.board.read(0x120000 + 0xC, AccessSize::Word).value, uint32_t('z'));
+    }
     EXPECT_TRUE(b.quiet());
 }

@@ -20,7 +20,10 @@ uint32_t Buzzer::read(uint32_t offset, AccessSize) {
 
 void Buzzer::write(uint32_t offset, uint32_t value, AccessSize) {
     switch (offset & 0xf) {
-    case 0x0: note = value & 0x7f; break;
+    case 0x0:
+        note = value & 0x7f;
+        if (note == 0) { playing = false; cyclesLeft_ = 0; }   // spec: writing 0 stops playback
+        break;
     case 0x4: durationMs = value & 0xffff; break;
     case 0x8:
         playing = value & 1;
@@ -70,7 +73,7 @@ uint32_t AudioDac::read(uint32_t offset, AccessSize) {
     case kAudPeriod: return period;
     case kAudAmp: return amplitude;
     case kAudStatus: return status;
-    case kAudData: return lastSample;
+    case kAudData: return dataReg;
     case kAudPhase: return phase & 0x3f;
     default: break;
     }
@@ -83,6 +86,7 @@ void AudioDac::write(uint32_t offset, uint32_t value, AccessSize) {
     switch (offset) {
     case kAudPeriod: period = value; return;
     case kAudAmp: amplitude = value & 0xff; return;
+    case kAudData: dataReg = value; return;   // debug round-trip register
     case kAudStatus:
         if ((value & 3) == 0) phaseCycles_ = 0;   // stop rewinds; pause (3) keeps position
         status = value & 3;
@@ -104,7 +108,7 @@ void AudioDac::reset() {
     period = 400000;   // DEFAULT_PERIOD_NS in AudioOutput.sv
     amplitude = 16;
     status = 0;
-    phase = lastSample = 0;
+    phase = lastSample = dataReg = 0;
     phaseCycles_ = 0;
     for (int i = 0; i < 32; ++i)   // default table: one sine cycle, 12-bit unsigned
         table[i] = static_cast<uint16_t>(std::lround(2047.5 + 2047.5 * std::sin(2 * M_PI * i / 32)));
@@ -172,7 +176,9 @@ uint32_t Rtc::read(uint32_t offset, AccessSize) {
 
 void Rtc::write(uint32_t offset, uint32_t value, AccessSize) {
     offset &= 0xff;
-    if (writePending_ || offset == 0) return;   // documented: writes while pending are ignored
+    if (offset == 0) return;   // status is read-only
+    // Spec: a write while one is pending stalls the CPU until the first is sent (not dropped).
+    if (writePending_) { stallFor(static_cast<uint32_t>(writePending_)); writePending_ = 0; }
     const unsigned idx = (offset >> 2) - 1;
     if (idx >= regs.size()) return;
     regs[idx] = static_cast<uint8_t>(value);
@@ -190,75 +196,6 @@ void Rtc::reset() {
     regs.fill(0);
     loadHostTime();
     subCycles_ = writePending_ = 0;
-}
-
-// ======================================================= I2C controller =====
-namespace {
-enum : uint32_t { kIdle = 0, kBeginRead = 1, kBeginWrite = 2, kEndWrite = 3, kBusy = 4, kBusyRead = 5, kBusyWrite = 6 };
-constexpr uint32_t kFifoSize = 32;
-} // namespace
-
-uint32_t I2cController::read(uint32_t offset, AccessSize) {
-    switch (offset & 0xff) {
-    case 0x00: return status_;
-    case 0x04: return regAddr_;
-    case 0x08: return devAddr_;
-    case 0x0C: return readCount_;
-    case 0x10: return static_cast<uint32_t>(rx_.size());
-    case 0x14: {
-        if (rx_.empty()) return 0;
-        uint8_t b = rx_.front();
-        rx_.pop_front();
-        return b;
-    }
-    case 0x18: return kFifoSize;
-    default: return 0;
-    }
-}
-
-void I2cController::write(uint32_t offset, uint32_t value, AccessSize) {
-    switch (offset & 0xff) {
-    case 0x00:
-        if (value == kBeginRead && status_ == kIdle) {
-            rx_.clear();
-            status_ = kBusyRead;
-            busy_ = timing::i2cTransfer(1) + timing::i2cTransfer(readCount_);
-        } else if (value == kBeginWrite && status_ == kIdle) {
-            tx_.clear();
-            status_ = kBeginWrite;   // collecting bytes until End Write
-        } else if (value == kEndWrite && status_ == kBeginWrite) {
-            status_ = kBusyWrite;
-            busy_ = timing::i2cTransfer(1 + tx_.size());
-        }
-        break;
-    case 0x04: regAddr_ = value & 0xff; break;
-    case 0x08: devAddr_ = value & 0x7f; break;
-    case 0x0C: readCount_ = std::min<uint32_t>(value, kFifoSize); break;
-    case 0x14: if (tx_.size() < kFifoSize) tx_.push_back(static_cast<uint8_t>(value)); break;
-    default: break;
-    }
-}
-
-void I2cController::tick(uint64_t cycles) {
-    if (busy_ == 0) return;
-    if (busy_ > cycles) { busy_ -= cycles; return; }
-    busy_ = 0;
-    // Transaction finished: move data between the FIFOs and the fake devices.
-    auto key = [&](uint32_t reg) { return static_cast<uint16_t>((devAddr_ << 8) | (reg & 0xff)); };
-    if (status_ == kBusyRead) {
-        for (uint32_t i = 0; i < readCount_; ++i) rx_.push_back(scratch_[key(regAddr_ + i)]);
-    } else if (status_ == kBusyWrite) {
-        uint32_t i = 0;
-        for (uint8_t b : tx_) scratch_[key(regAddr_ + i++)] = b;
-        tx_.clear();
-    }
-    status_ = kIdle;
-}
-
-void I2cController::reset() {
-    status_ = regAddr_ = devAddr_ = readCount_ = 0;
-    rx_.clear(); tx_.clear(); scratch_.clear();
-    busy_ = 0;
 }
 
 } // namespace labboard

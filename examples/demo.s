@@ -15,25 +15,26 @@ start:
 
         ; background: dark blue rectangle over the whole screen
         sw    zero, 0x44[s0]     ; X1
-        addi  t0, zero, 319
-        sw    t0, 0x48[s0]       ; X2
-        sw    zero, 0x4C[s0]     ; Y1
         addi  t0, zero, 239
-        sw    t0, 0x50[s0]       ; Y2
+        sw    t0, 0x48[s0]       ; X2 (portrait: 240 wide)
+        sw    zero, 0x4C[s0]     ; Y1
+        addi  t0, zero, 319
+        sw    t0, 0x50[s0]       ; Y2 (320 tall)
         addi  t0, zero, 0x0010
         sw    t0, 0x54[s0]       ; colour
-        sw    zero, 0x40[s0]     ; draw
+        addi  t0, zero, 1
+        sw    t0, 0x40[s0]       ; draw (bit 0 = start)
         jal   ra, wait_lcd
 
         ; three coloured bars
-        addi  s1, zero, 40       ; x
+        addi  s1, zero, 20       ; x
         lui   s2, 0x10000          ; colour 0xF800 (red)
         addi  s2, s2, -0x800
         jal   ra, bar
-        addi  s1, zero, 130
+        addi  s1, zero, 90
         addi  s2, zero, 0x7E0    ; green
         jal   ra, bar
-        addi  s1, zero, 220
+        addi  s1, zero, 160
         addi  s2, zero, 0x1F     ; blue
         jal   ra, bar
 
@@ -60,7 +61,10 @@ hello_loop:
         add   t6, t6, t1
         lbu   t0, 0[t6]
         beq   t0, zero, main_loop
-        sw    t0, 0xC[s4]
+tx_wait:
+        lw    t5, 0[s4]          ; TX status: 1 = ready
+        beq   t5, zero, tx_wait
+        sw    t0, 4[s4]          ; TX data
         addi  t1, t1, 1
         jal   zero, hello_loop
 
@@ -84,17 +88,18 @@ main_loop:
         sw    t3, 8[s6]
         jal   zero, main_loop
 
-; draw a 60x120 bar at x=s1 in colour s2
+; draw a 60x200 bar at x=s1 in colour s2
 bar:
         sw    s1, 0x44[s0]
         addi  t0, s1, 59
         sw    t0, 0x48[s0]
         addi  t0, zero, 60
         sw    t0, 0x4C[s0]
-        addi  t0, zero, 179
+        addi  t0, zero, 259
         sw    t0, 0x50[s0]
         sw    s2, 0x54[s0]
-        sw    zero, 0x40[s0]
+        addi  t0, zero, 1
+        sw    t0, 0x40[s0]
 wait_lcd:
         lw    t0, 0[s0]
         bne   t0, zero, wait_lcd

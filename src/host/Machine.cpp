@@ -160,7 +160,11 @@ bool Machine::hitBreakpoint(uint32_t pc) const {
 // ------------------------------------------------------------ the thread ---
 
 void Machine::flushTicks() {
-    if (pendingTicks_) { board_.tick(pendingTicks_); pendingTicks_ = 0; }
+    if (pendingTicks_) {
+        board_.debug().noteInstructions(steps_);
+        board_.tick(pendingTicks_);
+        pendingTicks_ = 0;
+    }
 }
 
 void Machine::threadMain() {

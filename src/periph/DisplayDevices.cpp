@@ -36,7 +36,8 @@ void LedMatrix::write(uint32_t offset, uint32_t value, AccessSize) {
         if (!flush.busy() && (value & 0xff) == 1) flush.start(kLedFlushCycles);
         return;
     }
-    if (offset >= kLedFrameBase && offset < kLedFrameEnd)
+    // Spec: frame buffer writes are ignored while a flush is streaming it out.
+    if (offset >= kLedFrameBase && offset < kLedFrameEnd && !flush.busy())
         frame[(offset - kLedFrameBase) >> 2] = static_cast<uint8_t>(value);
 }
 
@@ -107,6 +108,7 @@ uint32_t Lcd::read(uint32_t offset, AccessSize) {
     default: break;
     }
     if (offset >= kLcdFrameBase && offset < kLcdFrameEnd) {
+        waitForIdle();   // spec: a pixel access while busy waits, it is not dropped
         stallFor(static_cast<uint32_t>(timing::spiTransfer(kWindowHeader + 3)));
         return pixels[(offset - kLcdFrameBase) >> 2];
     }
@@ -124,7 +126,17 @@ void Lcd::write(uint32_t offset, uint32_t value, AccessSize) {
     case kLcdRectCol: rectColour = value & 0xffff; return;
     case kLcdClearColour: clearColour = value & 0xffff; return;
     case kLcdStatus: if ((value & 1) == 0) busy = {}; return;
+    case kLcdPowerMode: case kLcdSelfDiag: return;   // read-only: ignored, never stall
     default: break;
+    }
+
+    // Pixel writes issued while busy wait for idle, then run.
+    if (offset >= kLcdFrameBase && offset < kLcdFrameEnd) {
+        waitForIdle();
+        pixels[(offset - kLcdFrameBase) >> 2] = static_cast<uint16_t>(value);
+        ++frameVersion;
+        busy.start(timing::spiTransfer(kWindowHeader + 2));
+        return;
     }
 
     // Everything else starts an SPI transaction, which the controller can
@@ -146,15 +158,15 @@ void Lcd::write(uint32_t offset, uint32_t value, AccessSize) {
             busy.start(timing::spiTransfer(kWindowHeader + 2ull * kWidth * kHeight));
         }
         return;
-    case kLcdDrawRect: drawRect(); return;
+    case kLcdDrawRect: if (value & 1) drawRect(); return;   // bit 0 clear: ignored
     default: break;
     }
+}
 
-    if (offset >= kLcdFrameBase && offset < kLcdFrameEnd) {
-        pixels[(offset - kLcdFrameBase) >> 2] = static_cast<uint16_t>(value);
-        ++frameVersion;
-        busy.start(timing::spiTransfer(kWindowHeader + 2));
-    }
+void Lcd::waitForIdle() {
+    if (!busy.busy()) return;
+    stallFor(static_cast<uint32_t>(std::min<uint64_t>(busy.remaining, UINT32_MAX)));
+    busy = {};
 }
 
 void Lcd::drawRect() {
@@ -194,8 +206,8 @@ uint8_t LcdTouch::touchRegister(uint8_t reg) const {
     // whatever orientation the board's glass turns out to have.
     uint16_t x = in_.touchX, y = in_.touchY;
     if (swapXY) std::swap(x, y);
-    if (mirrorX) x = static_cast<uint16_t>((swapXY ? 239 : 319) - x);
-    if (mirrorY) y = static_cast<uint16_t>((swapXY ? 319 : 239) - y);
+    if (mirrorX) x = static_cast<uint16_t>((swapXY ? Lcd::kHeight : Lcd::kWidth) - 1 - x);
+    if (mirrorY) y = static_cast<uint16_t>((swapXY ? Lcd::kWidth : Lcd::kHeight) - 1 - y);
     const bool t = in_.touching;
     switch (reg) {
     case 0x00: return 0x00;                                     // DEV_MODE: working
@@ -216,7 +228,8 @@ uint8_t LcdTouch::touchRegister(uint8_t reg) const {
 
 uint32_t LcdTouch::read(uint32_t offset, AccessSize) {
     offset &= 0xffff;
-    if (offset == kTouchStatus) return in_.touching ? 1 : 0;   // touch IRQ line
+    // [31:24] controller state (non-zero while an I2C write is running), [0] live touch IRQ.
+    if (offset == kTouchStatus) return (busy_.busy() ? (1u << 24) : 0u) | (in_.touching ? 1u : 0u);
     // Register reads block the CPU for the whole I2C round trip.
     stallFor(static_cast<uint32_t>(kTouchReadCycles));
     return touchRegister(static_cast<uint8_t>(((offset - kTouchRegBase) >> 2) & 0xff));

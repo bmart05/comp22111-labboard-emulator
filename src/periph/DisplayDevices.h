@@ -1,5 +1,5 @@
 #pragma once
-// Devices that draw something: the 8x8 LED matrix, the 320x240 ILI9341 LCD,
+// Devices that draw something: the 8x8 LED matrix, the 240x320 ILI9341 LCD,
 // and the LCD's capacitive touch controller.
 
 #include "core/Peripheral.h"
@@ -39,12 +39,13 @@ public:
     static uint32_t toRgb(uint8_t value);
 };
 
-// ILI9341 LCD controller, landscape 320x240, RGB565.
+// ILI9341 LCD controller, portrait 240x320 (rows of 240 pixels, per the 2026
+// spec's framestore example), RGB565.
 // Registers per the doc: status, init commands (0x18..0x2C), rectangle
 // engine (0x40..0x54) and a word-per-pixel framestore at 0x100.
 class Lcd : public Peripheral {
 public:
-    static constexpr int kWidth = 320, kHeight = 240;
+    static constexpr int kWidth = 240, kHeight = 320;
     std::string_view name() const override { return "LCD"; }
     uint32_t read(uint32_t offset, AccessSize size) override;
     void write(uint32_t offset, uint32_t value, AccessSize size) override;
@@ -59,10 +60,11 @@ public:
     BusyTimer busy;
 private:
     void drawRect();                // fill the rectangle registers' area (inclusive bounds)
+    void waitForIdle();             // stall the CPU until the current transfer ends
 };
 
 // FocalTech capacitive touch controller (single touch) behind I2C.
-// 0x0 status (0 = idle), 0x100 + 4*R reads touch register R
+// 0x0 status ([31:24] busy state, [0] touch IRQ), 0x100 + 4*R reads touch register R
 // (R=2 TD_STATUS: touch count, R=3..6: P1_XH, P1_XL, P1_YH, P1_YL).
 class LcdTouch : public Peripheral {
 public:

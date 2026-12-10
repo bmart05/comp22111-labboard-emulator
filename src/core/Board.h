@@ -34,7 +34,8 @@ class Timer;
 class Uart;
 class LedMatrix;
 class LcdTouch;
-class I2cController;
+class Gpio;
+class Debug;
 class Haptic;
 class Switches;
 class Rtc;
@@ -51,8 +52,8 @@ constexpr uint32_t Timer1    = 0x110000;
 constexpr uint32_t Uart      = 0x120000;
 constexpr uint32_t LedMatrix = 0x130000;
 constexpr uint32_t Touch     = 0x140000;
-constexpr uint32_t I2c2      = 0x150000;
-constexpr uint32_t I2c3      = 0x160000;
+constexpr uint32_t Gpio      = 0x150000;
+constexpr uint32_t Debug     = 0x160000;   // debug / stall monitor
 constexpr uint32_t Haptic    = 0x180000;
 constexpr uint32_t Switches  = 0x190000;
 constexpr uint32_t Rtc       = 0x1A0000;
@@ -74,11 +75,13 @@ public:
     BusResult read(uint32_t address, AccessSize size) {
         BusResult r = bus_.read(address, size);
         if (!r.ok) noteUndecoded(address);
+        else if (r.stall) noteStall(address, r.stall);
         return r;
     }
     bool write(uint32_t address, uint32_t value, AccessSize size, uint32_t* stall = nullptr) {
         const bool ok = bus_.write(address, value, size, stall);
         if (!ok) noteUndecoded(address);
+        else if (stall && *stall) noteStall(address, *stall);
         return ok;
     }
     // Accesses that no chip select decodes (e.g. the EMPTY slot at 0x170000).
@@ -90,6 +93,7 @@ public:
     uint64_t undecodedCount = 0;
     uint32_t lastUndecoded = 0;
     void noteUndecoded(uint32_t address) { ++undecodedCount; lastUndecoded = address; }
+    void noteStall(uint32_t address, uint32_t cycles);   // feeds the Debug peripheral's stall records
 
     // Advance all devices by `cycles` system-clock cycles.
     void tick(uint64_t cycles);
@@ -112,6 +116,8 @@ public:
     Uart& uart() { return *uart_; }
     LedMatrix& ledMatrix() { return *ledMatrix_; }
     LcdTouch& touch() { return *touch_; }
+    Gpio& gpio() { return *gpio_; }
+    Debug& debug() { return *debug_; }
     Haptic& haptic() { return *haptic_; }
     Switches& switches() { return *switches_; }
     Rtc& rtc() { return *rtc_; }
@@ -131,7 +137,8 @@ private:
     std::unique_ptr<Uart> uart_;
     std::unique_ptr<LedMatrix> ledMatrix_;
     std::unique_ptr<LcdTouch> touch_;
-    std::unique_ptr<I2cController> i2c_[2];
+    std::unique_ptr<Gpio> gpio_;
+    std::unique_ptr<Debug> debug_;
     std::unique_ptr<Haptic> haptic_;
     std::unique_ptr<Switches> switches_;
     std::unique_ptr<Rtc> rtc_;

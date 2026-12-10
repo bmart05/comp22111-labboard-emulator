@@ -21,7 +21,7 @@ struct BoardInputs {
     bool touching = false;                 // single-touch capacitive panel
     uint16_t touchX = 0, touchY = 0;       // in LCD pixels
     float temperatureC = 21.0f;
-    uint16_t light = 0x1000;               // LDR, 14-bit
+    uint16_t light = 512;                  // LDR, 10-bit ADC (0..1023)
     bool magnetNear = false;               // Hall effect sensor
 };
 

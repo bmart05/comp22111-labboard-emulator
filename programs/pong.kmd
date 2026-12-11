@@ -1,0 +1,1738 @@
+KMD
+00000000:             ; ; pong.s - pong on the lab board LCD, you (bottom) against the board (top).
+00000000:             ; ;
+00000000:             ; ; Controls: joystick 1 left/right (arrow keys in the emulator), SW1 / SW4,
+00000000:             ; ;   or touch the screen: the paddle slides towards your finger.
+00000000:             ; ; Move joystick 2 (WASD) during a game and a second player takes the top
+00000000:             ; ; paddle instead of the computer.
+00000000:             ; ; First to 7 wins. Press any button to serve a new match.
+00000000:             ; ; The LED matrix shows where the ball is, as an 8x8 mini-map.
+00000000:             ; ;
+00000000:             ; ; Positions are fixed point: 1/16 of a pixel, so the ball can move at speeds
+00000000:             ; ; like 2.5 pixels a frame with integer maths. (x_fp >> 4) = pixel.
+00000000:             ; ;
+00000000:             ; ; Assemble: riscasm -lk pong.kmd pong.s   (or ./build.sh pong)
+00000000:             ; 
+00000000:             ; FRAME_MS  EQU 15
+00000000:             ; BALL      EQU 6               ; ball is 6x6
+00000000:             ; PAD_W     EQU 40
+00000000:             ; PAD_H     EQU 6
+00000000:             ; TOP_PAD_Y EQU 26              ; computer / player 2 paddle
+00000000:             ; BOT_PAD_Y EQU 306             ; your paddle
+00000000:             ; FIELD_TOP EQU 20              ; score bar is above this
+00000000:             ; PAD_SPEED EQU 4               ; pixels per frame
+00000000:             ; CPU_SPEED EQU 3
+00000000:             ; CPU_SIGHT EQU 170             ; the computer only chases the ball above this y
+00000000:             ; WIN_SCORE EQU 7
+00000000:             ; MAX_VY    EQU 112             ; 7 px per frame, in 1/16 px
+00000000:             ; 
+00000000:             ; C_BG      EQU 0x0000
+00000000:             ; C_BAR     EQU 0x18E3
+00000000:             ; C_BALL    EQU 0xFFFF
+00000000:             ; C_YOU     EQU 0x07FF
+00000000:             ; C_CPU     EQU 0xF81F
+00000000:             ; C_TEXT    EQU 0xFFFF
+00000000:             ; 
+00000000:             ; start:
+00000000: 00010137    ;         li    sp, 0xFFFC
+00000004: FFC10113    ; 
+00000008: 505000EF    ;         call  lcd_init
+0000000C: 00000513    ;         li    a0, C_BG
+00000010: 589000EF    ;         call  lcd_clear
+00000014: 00001517    ;         la    a0, title_text
+00000018: 94050513    ; 
+0000001C: 03800593    ;         li    a1, 56
+00000020: 06E00613    ;         li    a2, 110
+00000024: 7FF00693    ;         li    a3, C_YOU
+00000028: 00800713    ;         li    a4, 8
+0000002C: 685000EF    ;         call  draw_string
+00000030: 00001517    ;         la    a0, press_text
+00000034: 92950513    ; 
+00000038: 02500593    ;         li    a1, 37
+0000003C: 0C800613    ;         li    a2, 200
+00000040: 000106B7    ;         li    a3, C_TEXT
+00000044: FFF68693    ; 
+00000048: 00300713    ;         li    a4, 3
+0000004C: 665000EF    ;         call  draw_string
+00000050: 0A1000EF    ;         call  wait_for_button
+00000054:             ; 
+00000054:             ; new_match:
+00000054: 00001297    ;         la    t0, score_you
+00000058: 8F028293    ; 
+0000005C: 0002A023    ;         sw    zero, 0[t0]
+00000060: 00001297    ;         la    t0, score_cpu
+00000064: 8E828293    ; 
+00000068: 0002A023    ;         sw    zero, 0[t0]
+0000006C: 00001297    ;         la    t0, two_player
+00000070: 8E028293    ; 
+00000074: 0002A023    ;         sw    zero, 0[t0]
+00000078: 06400313    ;         li    t1, 100              ; paddles centred
+0000007C: 00001297    ;         la    t0, pad_you
+00000080: 8C028293    ; 
+00000084: 0062A023    ;         sw    t1, 0[t0]
+00000088: 00001297    ;         la    t0, pad_cpu
+0000008C: 8B828293    ; 
+00000090: 0062A023    ;         sw    t1, 0[t0]
+00000094: 00000513    ;         li    a0, C_BG
+00000098: 501000EF    ;         call  lcd_clear
+0000009C: 6CC000EF    ;         call  draw_scores
+000000A0: 678000EF    ;         call  draw_paddles
+000000A4:             ; 
+000000A4:             ; ; ----------------------------------------------------------- one rally ----
+000000A4:             ; new_rally:
+000000A4: 674000EF    ;         call  draw_paddles         ; a missed ball may have cut through one
+000000A8: 128000EF    ;         call  serve
+000000AC:             ; rally_loop:
+000000AC: 00F00513    ;         li    a0, FRAME_MS
+000000B0: 23D000EF    ;         call  frame_start
+000000B4: 19C000EF    ;         call  move_you
+000000B8: 234000EF    ;         call  move_top
+000000BC: 3A8000EF    ;         call  move_ball            ; a0 = 0 playing, 1 you scored, 2 top scored
+000000C0: 00051863    ;         bne   a0, zero, point
+000000C4: 76C000EF    ;         call  show_minimap
+000000C8: 245000EF    ;         call  frame_wait
+000000CC: FE1FF06F    ;         j     rally_loop
+000000D0:             ; 
+000000D0:             ; ; point(a0 = 1 you scored / 2 the top player scored)
+000000D0:             ; point:
+000000D0: 00001297    ;         la    t0, score_you
+000000D4: 87428293    ; 
+000000D8: 00100313    ;         li    t1, 1
+000000DC: 00650663    ;         beq   a0, t1, point_add
+000000E0: 00001297    ;         la    t0, score_cpu
+000000E4: 86828293    ; 
+000000E8:             ; point_add:
+000000E8: 0002A303    ;         lw    t1, 0[t0]
+000000EC: 00130313    ;         addi  t1, t1, 1
+000000F0: 0062A023    ;         sw    t1, 0[t0]
+000000F4: 00100513    ;         li    a0, 1                ; a buzz and a low note for a miss
+000000F8: 33D000EF    ;         call  buzz
+000000FC: 01400513    ;         li    a0, 20
+00000100: 0FA00593    ;         li    a1, 250
+00000104: 319000EF    ;         call  beep
+00000108: 0C800513    ;         li    a0, 200
+0000010C: 1B9000EF    ;         call  delay_ms
+00000110: 00000513    ;         li    a0, 0
+00000114: 321000EF    ;         call  buzz
+00000118: 5A8000EF    ;         call  erase_ball
+0000011C: 64C000EF    ;         call  draw_scores
+00000120: 00001297    ;         la    t0, score_you
+00000124: 82428293    ; 
+00000128: 0002A303    ;         lw    t1, 0[t0]
+0000012C: 00700393    ;         li    t2, WIN_SCORE
+00000130: 02730063    ;         beq   t1, t2, match_over
+00000134: 00001297    ;         la    t0, score_cpu
+00000138: 81428293    ; 
+0000013C: 0002A303    ;         lw    t1, 0[t0]
+00000140: 00730863    ;         beq   t1, t2, match_over
+00000144: 25800513    ;         li    a0, 600
+00000148: 17D000EF    ;         call  delay_ms
+0000014C: F59FF06F    ;         j     new_rally
+00000150:             ; 
+00000150:             ; match_over:
+00000150: 01E00513    ;         li    a0, 30
+00000154: 08200593    ;         li    a1, 130
+00000158: 0B400613    ;         li    a2, 180
+0000015C: 03C00693    ;         li    a3, 60
+00000160: 00002737    ;         li    a4, C_BAR
+00000164: 8E370713    ; 
+00000168: 3ED000EF    ;         call  lcd_rect
+0000016C:             ;         ; "YOU WIN" if you reached 7, else "CPU WINS" / "P2 WINS"
+0000016C: 00001517    ;         la    a0, you_win_text
+00000170: 80A50513    ; 
+00000174: 00000297    ;         la    t0, score_you
+00000178: 7D028293    ; 
+0000017C: 0002A303    ;         lw    t1, 0[t0]
+00000180: 00700393    ;         li    t2, WIN_SCORE
+00000184: 02730263    ;         beq   t1, t2, match_text
+00000188: 00000517    ;         la    a0, cpu_win_text
+0000018C: 7F650513    ; 
+00000190: 00000297    ;         la    t0, two_player
+00000194: 7BC28293    ; 
+00000198: 0002A283    ;         lw    t0, 0[t0]
+0000019C: 00028663    ;         beq   t0, zero, match_text
+000001A0: 00000517    ;         la    a0, p2_win_text
+000001A4: 7E750513    ; 
+000001A8:             ; match_text:
+000001A8: 03200593    ;         li    a1, 50
+000001AC: 08C00613    ;         li    a2, 140
+000001B0: 000106B7    ;         li    a3, C_TEXT
+000001B4: FFF68693    ; 
+000001B8: 00400713    ;         li    a4, 4
+000001BC: 4F5000EF    ;         call  draw_string
+000001C0: 32000513    ;         li    a0, 800
+000001C4: 101000EF    ;         call  delay_ms
+000001C8: 728000EF    ;         call  wait_for_button
+000001CC: E89FF06F    ;         j     new_match
+000001D0:             ; 
+000001D0:             ; ; ============================================================= the game ====
+000001D0:             ; 
+000001D0:             ; ; serve(): ball in the middle, moving towards a random paddle at a random angle
+000001D0:             ; ;   ball = centre;  vy = random sign * 40;  vx = random -24..24
+000001D0:             ; serve:
+000001D0: FFC10113    ;         addi  sp, sp, -4
+000001D4: 00112023    ;         sw    ra, 0[sp]
+000001D8: 07500293    ;         li    t0, 117              ; (240 - 6) / 2
+000001DC: 00400313    ;         li    t1, 4
+000001E0: 006292B3    ;         sll   t0, t0, t1
+000001E4: 00000397    ;         la    t2, ball_x
+000001E8: 74838393    ; 
+000001EC: 0053A023    ;         sw    t0, 0[t2]
+000001F0: 0A700293    ;         li    t0, 167              ; middle of the field
+000001F4: 006292B3    ;         sll   t0, t0, t1
+000001F8: 00000397    ;         la    t2, ball_y
+000001FC: 73838393    ; 
+00000200: 0053A023    ;         sw    t0, 0[t2]
+00000204: 7DC000EF    ;         call  rand
+00000208: 00157293    ;         andi  t0, a0, 1
+0000020C: 02800313    ;         li    t1, 40
+00000210: 00028463    ;         beq   t0, zero, serve_down
+00000214: FD800313    ;         li    t1, -40
+00000218:             ; serve_down:
+00000218: 00000297    ;         la    t0, ball_vy
+0000021C: 72028293    ; 
+00000220: 0062A023    ;         sw    t1, 0[t0]
+00000224: 03100513    ;         li    a0, 49
+00000228: 011000EF    ;         call  rand_below
+0000022C: FE850513    ;         addi  a0, a0, -24
+00000230: 00000297    ;         la    t0, ball_vx
+00000234: 70428293    ; 
+00000238: 00A2A023    ;         sw    a0, 0[t0]
+0000023C: 1F400513    ;         li    a0, 500
+00000240: 085000EF    ;         call  delay_ms
+00000244: 00012083    ;         lw    ra, 0[sp]
+00000248: 00410113    ;         addi  sp, sp, 4
+0000024C: 00008067    ;         ret
+00000250:             ; 
+00000250:             ; ; move_you(): your paddle. Touch wins, then joystick 1, then SW1 / SW4.
+00000250:             ; ;   if (touching)  step = clamp(touch_x - (pad + 20), -6, 6)
+00000250:             ; ;   else           step = PAD_SPEED * joystick direction (or SW1 left, SW4 right)
+00000250:             ; ;   move_paddle(&pad_you, step, BOT_PAD_Y, C_YOU)
+00000250:             ; move_you:
+00000250: FFC10113    ;         addi  sp, sp, -4
+00000254: 00112023    ;         sw    ra, 0[sp]
+00000258: 171000EF    ;         call  read_touch
+0000025C: 02050A63    ;         beq   a0, zero, move_you_stick
+00000260: 00000297    ;         la    t0, pad_you
+00000264: 6DC28293    ; 
+00000268: 0002A283    ;         lw    t0, 0[t0]
+0000026C: 01428293    ;         addi  t0, t0, 20           ; paddle centre
+00000270: 405585B3    ;         sub   a1, a1, t0           ; how far the finger is from it
+00000274: 00600293    ;         li    t0, 6
+00000278: 00B2D463    ;         ble   a1, t0, move_you_t1
+0000027C: 00028593    ;         mv    a1, t0
+00000280:             ; move_you_t1:
+00000280: FFA00293    ;         li    t0, -6
+00000284: 0455D463    ;         bge   a1, t0, move_you_go
+00000288: 00028593    ;         mv    a1, t0
+0000028C: 0400006F    ;         j     move_you_go
+00000290:             ; move_you_stick:
+00000290: 00000513    ;         li    a0, 0
+00000294: 0E5000EF    ;         call  joy_dir
+00000298: 00050E13    ;         mv    t3, a0               ; -1, 0, 1
+0000029C: 081000EF    ;         call  read_buttons
+000002A0: 00157293    ;         andi  t0, a0, 1
+000002A4: 00028463    ;         beq   t0, zero, move_you_sw4
+000002A8: FFF00E13    ;         li    t3, -1
+000002AC:             ; move_you_sw4:
+000002AC: 00857293    ;         andi  t0, a0, 8
+000002B0: 00028463    ;         beq   t0, zero, move_you_speed
+000002B4: 00100E13    ;         li    t3, 1
+000002B8:             ; move_you_speed:
+000002B8: 00000593    ;         li    a1, 0                ; a1 = t3 * PAD_SPEED
+000002BC: 000E0863    ;         beq   t3, zero, move_you_go
+000002C0: 00400593    ;         li    a1, PAD_SPEED
+000002C4: 01C04463    ;         bgt   t3, zero, move_you_go
+000002C8: FFC00593    ;         li    a1, -PAD_SPEED
+000002CC:             ; move_you_go:
+000002CC: 00000517    ;         la    a0, pad_you
+000002D0: 67050513    ; 
+000002D4: 13200613    ;         li    a2, BOT_PAD_Y
+000002D8: 7FF00693    ;         li    a3, C_YOU
+000002DC: 0EC000EF    ;         call  move_paddle
+000002E0: 00012083    ;         lw    ra, 0[sp]
+000002E4: 00410113    ;         addi  sp, sp, 4
+000002E8: 00008067    ;         ret
+000002EC:             ; 
+000002EC:             ; ; move_top(): player 2 on joystick 2 if they have moved it this match,
+000002EC:             ; ; otherwise the computer, which chases the ball at CPU_SPEED.
+000002EC:             ; ;   (jx, jy) = joy_dir(1)
+000002EC:             ; ;   if (jx != 0) two_player = 1
+000002EC:             ; ;   if (two_player) step = jx * PAD_SPEED
+000002EC:             ; ;   else {                         ; the computer: beatable, it only "sees"
+000002EC:             ; ;       target = ball centre if the ball is coming up and above CPU_SIGHT,
+000002EC:             ; ;                else the middle of the screen
+000002EC:             ; ;       step = clamp(target - paddle centre, -CPU_SPEED, CPU_SPEED)
+000002EC:             ; ;   }
+000002EC:             ; ;   move_paddle(&pad_cpu, step, TOP_PAD_Y, C_CPU)
+000002EC:             ; move_top:
+000002EC: FFC10113    ;         addi  sp, sp, -4
+000002F0: 00112023    ;         sw    ra, 0[sp]
+000002F4: 00100513    ;         li    a0, 1
+000002F8: 081000EF    ;         call  joy_dir
+000002FC: 00000297    ;         la    t0, two_player
+00000300: 65028293    ; 
+00000304: 00050663    ;         beq   a0, zero, move_top_mode
+00000308: 00100313    ;         li    t1, 1
+0000030C: 0062A023    ;         sw    t1, 0[t0]
+00000310:             ; move_top_mode:
+00000310: 0002A303    ;         lw    t1, 0[t0]
+00000314: 00030E63    ;         beq   t1, zero, move_top_cpu
+00000318: 00000593    ;         li    a1, 0
+0000031C: 08050463    ;         beq   a0, zero, move_top_go
+00000320: 00400593    ;         li    a1, PAD_SPEED
+00000324: 08A04063    ;         bgt   a0, zero, move_top_go
+00000328: FFC00593    ;         li    a1, -PAD_SPEED
+0000032C: 0780006F    ;         j     move_top_go
+00000330:             ; move_top_cpu:
+00000330: 07800293    ;         li    t0, 120              ; target: the middle...
+00000334: 00000317    ;         la    t1, ball_vy
+00000338: 60430313    ; 
+0000033C: 00032303    ;         lw    t1, 0[t1]
+00000340: 02035C63    ;         bge   t1, zero, move_top_aim
+00000344: 00000317    ;         la    t1, ball_y
+00000348: 5EC30313    ; 
+0000034C: 00032303    ;         lw    t1, 0[t1]
+00000350: 00400393    ;         li    t2, 4
+00000354: 40735333    ;         sra   t1, t1, t2
+00000358: 0AA00393    ;         li    t2, CPU_SIGHT
+0000035C: 00735E63    ;         bge   t1, t2, move_top_aim
+00000360: 00000297    ;         la    t0, ball_x           ; ...or the ball, once it is close
+00000364: 5CC28293    ; 
+00000368: 0002A283    ;         lw    t0, 0[t0]
+0000036C: 00400313    ;         li    t1, 4
+00000370: 4062D2B3    ;         sra   t0, t0, t1
+00000374: 00328293    ;         addi  t0, t0, 3            ; ball centre
+00000378:             ; move_top_aim:
+00000378: 00000317    ;         la    t1, pad_cpu
+0000037C: 5C830313    ; 
+00000380: 00032303    ;         lw    t1, 0[t1]
+00000384: 01430313    ;         addi  t1, t1, 20           ; paddle centre
+00000388: 406285B3    ;         sub   a1, t0, t1
+0000038C: 00300293    ;         li    t0, CPU_SPEED
+00000390: 00B2D463    ;         ble   a1, t0, move_top_c1
+00000394: 00028593    ;         mv    a1, t0
+00000398:             ; move_top_c1:
+00000398: FFD00293    ;         li    t0, -CPU_SPEED
+0000039C: 0055D463    ;         bge   a1, t0, move_top_go
+000003A0: 00028593    ;         mv    a1, t0
+000003A4:             ; move_top_go:
+000003A4: 00000517    ;         la    a0, pad_cpu
+000003A8: 59C50513    ; 
+000003AC: 01A00613    ;         li    a2, TOP_PAD_Y
+000003B0: 000106B7    ;         li    a3, C_CPU
+000003B4: 81F68693    ; 
+000003B8: 010000EF    ;         call  move_paddle
+000003BC: 00012083    ;         lw    ra, 0[sp]
+000003C0: 00410113    ;         addi  sp, sp, 4
+000003C4: 00008067    ;         ret
+000003C8:             ; 
+000003C8:             ; ; move_paddle(a0 = address of paddle x, a1 = step, a2 = y, a3 = colour)
+000003C8:             ; ; Moves the paddle within 0..200 and redraws just the strip that changed:
+000003C8:             ; ; the strip it left is painted background, the strip it entered its colour.
+000003C8:             ; ;   old = *pad;  new = clamp(old + step, 0, 240 - PAD_W)
+000003C8:             ; ;   if (new == old) return
+000003C8:             ; ;   *pad = new
+000003C8:             ; ;   if (new > old) { lcd_rect(old, y, new-old, PAD_H, C_BG); lcd_rect(old+PAD_W, y, new-old, PA
+                      ; D_H, colour) }
+000003C8:             ; ;   else           { lcd_rect(new+PAD_W, y, old-new, PAD_H, C_BG); lcd_rect(new, y, old-new, PA
+                      ; D_H, colour) }
+000003C8:             ; move_paddle:
+000003C8: FF010113    ;         addi  sp, sp, -16
+000003CC: 00112623    ;         sw    ra, 12[sp]
+000003D0: 00812423    ;         sw    s0, 8[sp]
+000003D4: 00912223    ;         sw    s1, 4[sp]
+000003D8: 01212023    ;         sw    s2, 0[sp]
+000003DC: 00052403    ;         lw    s0, 0[a0]            ; s0 = old x
+000003E0: 00B404B3    ;         add   s1, s0, a1           ; s1 = new x
+000003E4: 0004D463    ;         bge   s1, zero, move_paddle_lo
+000003E8: 00000493    ;         li    s1, 0
+000003EC:             ; move_paddle_lo:
+000003EC: 0C800293    ;         li    t0, 200              ; 240 - PAD_W
+000003F0: 0092D463    ;         ble   s1, t0, move_paddle_hi
+000003F4: 00028493    ;         mv    s1, t0
+000003F8:             ; move_paddle_hi:
+000003F8: 04848A63    ;         beq   s1, s0, move_paddle_done
+000003FC: 00952023    ;         sw    s1, 0[a0]
+00000400: 00068913    ;         mv    s2, a3               ; s2 = colour
+00000404: 00060593    ;         mv    a1, a2               ; a1 = y for lcd_rect
+00000408: 00600693    ;         li    a3, PAD_H
+0000040C: 0284C263    ;         blt   s1, s0, move_paddle_left
+00000410: 00040513    ;         mv    a0, s0               ; moved right
+00000414: 40848633    ;         sub   a2, s1, s0
+00000418: 00000713    ;         li    a4, C_BG
+0000041C: 139000EF    ;         call  lcd_rect
+00000420: 02840513    ;         addi  a0, s0, PAD_W
+00000424: 00090713    ;         mv    a4, s2
+00000428: 12D000EF    ;         call  lcd_rect
+0000042C: 0200006F    ;         j     move_paddle_done
+00000430:             ; move_paddle_left:
+00000430: 02848513    ;         addi  a0, s1, PAD_W
+00000434: 40940633    ;         sub   a2, s0, s1
+00000438: 00000713    ;         li    a4, C_BG
+0000043C: 119000EF    ;         call  lcd_rect
+00000440: 00048513    ;         mv    a0, s1
+00000444: 00090713    ;         mv    a4, s2
+00000448: 10D000EF    ;         call  lcd_rect
+0000044C:             ; move_paddle_done:
+0000044C: 00012903    ;         lw    s2, 0[sp]
+00000450: 00412483    ;         lw    s1, 4[sp]
+00000454: 00812403    ;         lw    s0, 8[sp]
+00000458: 00C12083    ;         lw    ra, 12[sp]
+0000045C: 01010113    ;         addi  sp, sp, 16
+00000460: 00008067    ;         ret
+00000464:             ; 
+00000464:             ; ; move_ball() -> a0 = 0 still in play, 1 you scored, 2 the top player scored
+00000464:             ; ;   erase the ball;  x += vx;  y += vy
+00000464:             ; ;   bounce off the side walls (vx = -vx)
+00000464:             ; ;   if moving down and the ball's bottom crossed the top of your paddle
+00000464:             ; ;      while overlapping it: hit(your paddle)
+00000464:             ; ;   if moving up and the ball's top crossed the bottom of the top paddle
+00000464:             ; ;      while overlapping it: hit(top paddle)
+00000464:             ; ;   if the ball left the screen: return who scored
+00000464:             ; ;   draw the ball
+00000464:             ; move_ball:
+00000464: FEC10113    ;         addi  sp, sp, -20
+00000468: 00112823    ;         sw    ra, 16[sp]
+0000046C: 00812623    ;         sw    s0, 12[sp]
+00000470: 00912423    ;         sw    s1, 8[sp]
+00000474: 01212223    ;         sw    s2, 4[sp]
+00000478: 01312023    ;         sw    s3, 0[sp]
+0000047C: 244000EF    ;         call  erase_ball
+00000480: 00400993    ;         li    s3, 4                ; s3 = 4, for >> 4 and << 4
+00000484: 00000297    ;         la    t0, ball_x
+00000488: 4A828293    ; 
+0000048C: 0002A403    ;         lw    s0, 0[t0]
+00000490: 00000317    ;         la    t1, ball_vx
+00000494: 4A430313    ; 
+00000498: 00032303    ;         lw    t1, 0[t1]
+0000049C: 00640433    ;         add   s0, s0, t1           ; s0 = new x (fixed point)
+000004A0: 00000297    ;         la    t0, ball_y
+000004A4: 49028293    ; 
+000004A8: 0002A483    ;         lw    s1, 0[t0]            ; s1 = old y (fixed point)
+000004AC: 00000317    ;         la    t1, ball_vy
+000004B0: 48C30313    ; 
+000004B4: 00032303    ;         lw    t1, 0[t1]
+000004B8: 00648933    ;         add   s2, s1, t1           ; s2 = new y (fixed point)
+000004BC:             ; 
+000004BC:             ;         ; side walls: 0 .. 234 pixels
+000004BC: 00045663    ;         bge   s0, zero, move_ball_right
+000004C0: 40800433    ;         sub   s0, zero, s0         ; reflect back in
+000004C4: 0180006F    ;         j     move_ball_flipx
+000004C8:             ; move_ball_right:
+000004C8: 0EA00293    ;         li    t0, 234
+000004CC: 013292B3    ;         sll   t0, t0, s3
+000004D0: 0282D663    ;         ble   s0, t0, move_ball_paddles
+000004D4: 40828433    ;         sub   s0, t0, s0
+000004D8: 00540433    ;         add   s0, s0, t0           ; x = 2*limit - x
+000004DC:             ; move_ball_flipx:
+000004DC: 00000297    ;         la    t0, ball_vx
+000004E0: 45828293    ; 
+000004E4: 0002A303    ;         lw    t1, 0[t0]
+000004E8: 40600333    ;         sub   t1, zero, t1
+000004EC: 0062A023    ;         sw    t1, 0[t0]
+000004F0: 04600513    ;         li    a0, 70               ; tick
+000004F4: 00A00593    ;         li    a1, 10
+000004F8: 724000EF    ;         call  beep
+000004FC:             ; 
+000004FC:             ; move_ball_paddles:
+000004FC: 00000297    ;         la    t0, ball_vy
+00000500: 43C28293    ; 
+00000504: 0002A283    ;         lw    t0, 0[t0]
+00000508: 0602CC63    ;         blt   t0, zero, move_ball_up
+0000050C:             ;         ; going down: did the bottom edge cross y = BOT_PAD_Y?
+0000050C: 4134D333    ;         sra   t1, s1, s3
+00000510: 00630313    ;         addi  t1, t1, BALL         ; old bottom
+00000514: 13200393    ;         li    t2, BOT_PAD_Y
+00000518: 0C63CA63    ;         bgt   t1, t2, move_ball_out   ; already past the paddle
+0000051C: 41395333    ;         sra   t1, s2, s3
+00000520: 00630313    ;         addi  t1, t1, BALL         ; new bottom
+00000524: 0E734063    ;         blt   t1, t2, move_ball_store
+00000528: 00000517    ;         la    a0, pad_you
+0000052C: 41450513    ; 
+00000530: 00040593    ;         mv    a1, s0
+00000534: 134000EF    ;         call  paddle_hit           ; a0 = vx to use, or 99999 for a miss
+00000538: 000182B7    ;         li    t0, 99999
+0000053C: 69F28293    ; 
+00000540: 0C550263    ;         beq   a0, t0, move_ball_store
+00000544: 00000297    ;         la    t0, ball_vx
+00000548: 3F028293    ; 
+0000054C: 00A2A023    ;         sw    a0, 0[t0]
+00000550: 12C00293    ;         li    t0, BOT_PAD_Y - BALL ; sit on the paddle
+00000554: 01329933    ;         sll   s2, t0, s3
+00000558: 00000297    ;         la    t0, ball_vy          ; reverse and speed up
+0000055C: 3E028293    ; 
+00000560: 0002A303    ;         lw    t1, 0[t0]
+00000564: 00430313    ;         addi  t1, t1, 4
+00000568: 07000393    ;         li    t2, MAX_VY
+0000056C: 0063D463    ;         ble   t1, t2, move_ball_vy_down
+00000570: 00038313    ;         mv    t1, t2
+00000574:             ; move_ball_vy_down:
+00000574: 40600333    ;         sub   t1, zero, t1
+00000578: 0062A023    ;         sw    t1, 0[t0]
+0000057C: 0880006F    ;         j     move_ball_store
+00000580:             ; move_ball_up:
+00000580:             ;         ; going up: did the top edge cross y = TOP_PAD_Y + PAD_H?
+00000580: 4134D333    ;         sra   t1, s1, s3           ; old top
+00000584: 02000393    ;         li    t2, TOP_PAD_Y + PAD_H
+00000588: 06734263    ;         blt   t1, t2, move_ball_out
+0000058C: 41395333    ;         sra   t1, s2, s3           ; new top
+00000590: 06735A63    ;         bge   t1, t2, move_ball_store
+00000594: 00000517    ;         la    a0, pad_cpu
+00000598: 3AC50513    ; 
+0000059C: 00040593    ;         mv    a1, s0
+000005A0: 0C8000EF    ;         call  paddle_hit
+000005A4: 000182B7    ;         li    t0, 99999
+000005A8: 69F28293    ; 
+000005AC: 04550C63    ;         beq   a0, t0, move_ball_store
+000005B0: 00000297    ;         la    t0, ball_vx
+000005B4: 38428293    ; 
+000005B8: 00A2A023    ;         sw    a0, 0[t0]
+000005BC: 02000293    ;         li    t0, TOP_PAD_Y + PAD_H
+000005C0: 01329933    ;         sll   s2, t0, s3
+000005C4: 00000297    ;         la    t0, ball_vy
+000005C8: 37428293    ; 
+000005CC: 0002A303    ;         lw    t1, 0[t0]
+000005D0: FFC30313    ;         addi  t1, t1, -4
+000005D4: F9000393    ;         li    t2, -MAX_VY
+000005D8: 00735463    ;         bge   t1, t2, move_ball_vy_up
+000005DC: 00038313    ;         mv    t1, t2
+000005E0:             ; move_ball_vy_up:
+000005E0: 40600333    ;         sub   t1, zero, t1
+000005E4: 0062A023    ;         sw    t1, 0[t0]
+000005E8: 01C0006F    ;         j     move_ball_store
+000005EC:             ; 
+000005EC:             ; move_ball_out:
+000005EC:             ;         ; past a paddle: point when it leaves the field
+000005EC: 41395333    ;         sra   t1, s2, s3
+000005F0: 00100513    ;         li    a0, 1                ; off the top: you scored
+000005F4: 04034C63    ;         blt   t1, zero, move_ball_done
+000005F8: 14000393    ;         li    t2, 320
+000005FC: 00200513    ;         li    a0, 2                ; off the bottom: top player scored
+00000600: 04735663    ;         bge   t1, t2, move_ball_done
+00000604:             ; move_ball_store:
+00000604: 00000297    ;         la    t0, ball_x
+00000608: 32828293    ; 
+0000060C: 0082A023    ;         sw    s0, 0[t0]
+00000610: 00000297    ;         la    t0, ball_y
+00000614: 32028293    ; 
+00000618: 0122A023    ;         sw    s2, 0[t0]
+0000061C: 41345533    ;         sra   a0, s0, s3
+00000620: 413955B3    ;         sra   a1, s2, s3
+00000624: 00600613    ;         li    a2, BALL
+00000628: 00600693    ;         li    a3, BALL
+0000062C: 00010737    ;         li    a4, C_BALL
+00000630: FFF70713    ; 
+00000634: 01400293    ;         li    t0, FIELD_TOP        ; don't draw over the score bar
+00000638: 0055C863    ;         blt   a1, t0, move_ball_hidden
+0000063C: 13A00293    ;         li    t0, 320 - BALL       ; or off the bottom of the screen
+00000640: 00B2C463    ;         bgt   a1, t0, move_ball_hidden
+00000644: 710000EF    ;         call  lcd_rect
+00000648:             ; move_ball_hidden:
+00000648: 00000513    ;         li    a0, 0
+0000064C:             ; move_ball_done:
+0000064C: 00012983    ;         lw    s3, 0[sp]
+00000650: 00412903    ;         lw    s2, 4[sp]
+00000654: 00812483    ;         lw    s1, 8[sp]
+00000658: 00C12403    ;         lw    s0, 12[sp]
+0000065C: 01012083    ;         lw    ra, 16[sp]
+00000660: 01410113    ;         addi  sp, sp, 20
+00000664: 00008067    ;         ret
+00000668:             ; 
+00000668:             ; ; paddle_hit(a0 = address of paddle x, a1 = ball x (fixed point))
+00000668:             ; ;   -> a0 = new vx, or 99999 if the ball misses the paddle
+00000668:             ; ; Where the ball hits sets the angle: the further from the centre, the more
+00000668:             ; ; sideways it goes (like the original game).
+00000668:             ; ;   bx = a1 >> 4
+00000668:             ; ;   if (bx + BALL <= pad || bx >= pad + PAD_W) return 99999
+00000668:             ; ;   beep;  return ((bx + 3) - (pad + 20)) * 2        ; -46..46
+00000668:             ; paddle_hit:
+00000668: 00052283    ;         lw    t0, 0[a0]            ; paddle left
+0000066C: 00400313    ;         li    t1, 4
+00000670: 4065D333    ;         sra   t1, a1, t1           ; ball left
+00000674: 00630393    ;         addi  t2, t1, BALL
+00000678: 0272DE63    ;         bge   t0, t2, paddle_hit_miss
+0000067C: 02828393    ;         addi  t2, t0, PAD_W
+00000680: 02735A63    ;         bge   t1, t2, paddle_hit_miss
+00000684: 00330313    ;         addi  t1, t1, 3
+00000688: 01428293    ;         addi  t0, t0, 20
+0000068C: 40530333    ;         sub   t1, t1, t0
+00000690: 00630533    ;         add   a0, t1, t1
+00000694: 001D02B7    ;         li    t0, BUZZER           ; a short high beep (inline: we are a leaf)
+00000698: 03A00313    ;         li    t1, 58               ; A6
+0000069C: 0062A023    ;         sw    t1, 0[t0]
+000006A0: 01900313    ;         li    t1, 25
+000006A4: 0062A223    ;         sw    t1, 4[t0]
+000006A8: 00100313    ;         li    t1, 1
+000006AC: 0062A423    ;         sw    t1, 8[t0]
+000006B0: 00008067    ;         ret
+000006B4:             ; paddle_hit_miss:
+000006B4: 00018537    ;         li    a0, 99999
+000006B8: 69F50513    ; 
+000006BC: 00008067    ;         ret
+000006C0:             ; 
+000006C0:             ; ; erase_ball(): paint the ball's current square background
+000006C0:             ; erase_ball:
+000006C0: FFC10113    ;         addi  sp, sp, -4
+000006C4: 00112023    ;         sw    ra, 0[sp]
+000006C8: 00000297    ;         la    t0, ball_x
+000006CC: 26428293    ; 
+000006D0: 0002A503    ;         lw    a0, 0[t0]
+000006D4: 00000297    ;         la    t0, ball_y
+000006D8: 25C28293    ; 
+000006DC: 0002A583    ;         lw    a1, 0[t0]
+000006E0: 00400293    ;         li    t0, 4
+000006E4: 40555533    ;         sra   a0, a0, t0
+000006E8: 4055D5B3    ;         sra   a1, a1, t0
+000006EC: 00600613    ;         li    a2, BALL
+000006F0: 00600693    ;         li    a3, BALL
+000006F4: 00000713    ;         li    a4, C_BG
+000006F8: 01400293    ;         li    t0, FIELD_TOP
+000006FC: 0055C863    ;         blt   a1, t0, erase_ball_done
+00000700: 13A00293    ;         li    t0, 320 - BALL
+00000704: 00B2C463    ;         bgt   a1, t0, erase_ball_done
+00000708: 64C000EF    ;         call  lcd_rect
+0000070C:             ; erase_ball_done:
+0000070C: 00012083    ;         lw    ra, 0[sp]
+00000710: 00410113    ;         addi  sp, sp, 4
+00000714: 00008067    ;         ret
+00000718:             ; 
+00000718:             ; ; ============================================================= drawing =====
+00000718:             ; 
+00000718:             ; ; draw_paddles(): both paddles in full
+00000718:             ; draw_paddles:
+00000718: FFC10113    ;         addi  sp, sp, -4
+0000071C: 00112023    ;         sw    ra, 0[sp]
+00000720: 00000297    ;         la    t0, pad_you
+00000724: 21C28293    ; 
+00000728: 0002A503    ;         lw    a0, 0[t0]
+0000072C: 13200593    ;         li    a1, BOT_PAD_Y
+00000730: 02800613    ;         li    a2, PAD_W
+00000734: 00600693    ;         li    a3, PAD_H
+00000738: 7FF00713    ;         li    a4, C_YOU
+0000073C: 618000EF    ;         call  lcd_rect
+00000740: 00000297    ;         la    t0, pad_cpu
+00000744: 20028293    ; 
+00000748: 0002A503    ;         lw    a0, 0[t0]
+0000074C: 01A00593    ;         li    a1, TOP_PAD_Y
+00000750: 00010737    ;         li    a4, C_CPU
+00000754: 81F70713    ; 
+00000758: 5FC000EF    ;         call  lcd_rect
+0000075C: 00012083    ;         lw    ra, 0[sp]
+00000760: 00410113    ;         addi  sp, sp, 4
+00000764: 00008067    ;         ret
+00000768:             ; 
+00000768:             ; ; draw_scores(): the bar at the top: "CPU n" (or "P2 n") left, "YOU n" right
+00000768:             ; draw_scores:
+00000768: FFC10113    ;         addi  sp, sp, -4
+0000076C: 00112023    ;         sw    ra, 0[sp]
+00000770: 00000513    ;         li    a0, 0
+00000774: 00000593    ;         li    a1, 0
+00000778: 0F000613    ;         li    a2, 240
+0000077C: 01200693    ;         li    a3, FIELD_TOP - 2
+00000780: 00002737    ;         li    a4, C_BAR
+00000784: 8E370713    ; 
+00000788: 5CC000EF    ;         call  lcd_rect
+0000078C: 00000517    ;         la    a0, cpu_text
+00000790: 1E150513    ; 
+00000794: 00000297    ;         la    t0, two_player
+00000798: 1B828293    ; 
+0000079C: 0002A283    ;         lw    t0, 0[t0]
+000007A0: 00028663    ;         beq   t0, zero, draw_scores_top
+000007A4: 00000517    ;         la    a0, p2_text
+000007A8: 1CE50513    ; 
+000007AC:             ; draw_scores_top:
+000007AC: 00600593    ;         li    a1, 6
+000007B0: 00400613    ;         li    a2, 4
+000007B4: 000106B7    ;         li    a3, C_CPU
+000007B8: 81F68693    ; 
+000007BC: 00200713    ;         li    a4, 2
+000007C0: 6F0000EF    ;         call  draw_string          ; -> a0 = x after the label
+000007C4: 00050593    ;         mv    a1, a0
+000007C8: 00000297    ;         la    t0, score_cpu
+000007CC: 18028293    ; 
+000007D0: 0002A503    ;         lw    a0, 0[t0]
+000007D4: 00400613    ;         li    a2, 4
+000007D8: 000106B7    ;         li    a3, C_CPU
+000007DC: 81F68693    ; 
+000007E0: 00200713    ;         li    a4, 2
+000007E4: 75C000EF    ;         call  draw_number
+000007E8: 00000517    ;         la    a0, you_text
+000007EC: 18050513    ; 
+000007F0: 0B400593    ;         li    a1, 180
+000007F4: 00400613    ;         li    a2, 4
+000007F8: 7FF00693    ;         li    a3, C_YOU
+000007FC: 00200713    ;         li    a4, 2
+00000800: 6B0000EF    ;         call  draw_string
+00000804: 00050593    ;         mv    a1, a0
+00000808: 00000297    ;         la    t0, score_you
+0000080C: 13C28293    ; 
+00000810: 0002A503    ;         lw    a0, 0[t0]
+00000814: 00400613    ;         li    a2, 4
+00000818: 7FF00693    ;         li    a3, C_YOU
+0000081C: 00200713    ;         li    a4, 2
+00000820: 720000EF    ;         call  draw_number
+00000824: 00012083    ;         lw    ra, 0[sp]
+00000828: 00410113    ;         addi  sp, sp, 4
+0000082C: 00008067    ;         ret
+00000830:             ; 
+00000830:             ; ; show_minimap(): the ball's position on the 8x8 LED matrix.
+00000830:             ; ; col = x * 8 / 240 and row = y * 8 / 320 without dividing:
+00000830:             ; ;   col = (x * 17) >> 9      ; 17/512 ~ 8/240
+00000830:             ; ;   row = (y * 13) >> 9      ; 13/512 ~ 8/320
+00000830:             ; ;   if (row*8 + col != last) { clear the old dot, light the new one, show }
+00000830:             ; show_minimap:
+00000830: FF810113    ;         addi  sp, sp, -8
+00000834: 00112223    ;         sw    ra, 4[sp]
+00000838: 00812023    ;         sw    s0, 0[sp]
+0000083C: 00000297    ;         la    t0, ball_x
+00000840: 0F028293    ; 
+00000844: 0002A283    ;         lw    t0, 0[t0]
+00000848: 00400313    ;         li    t1, 4
+0000084C: 4062D2B3    ;         sra   t0, t0, t1           ; x pixels
+00000850: 006293B3    ;         sll   t2, t0, t1           ; x * 16
+00000854: 005382B3    ;         add   t0, t2, t0           ; x * 17
+00000858: 00900313    ;         li    t1, 9
+0000085C: 0062D2B3    ;         srl   t0, t0, t1           ; col
+00000860: 00000317    ;         la    t1, ball_y
+00000864: 0D030313    ; 
+00000868: 00032303    ;         lw    t1, 0[t1]
+0000086C: 00400393    ;         li    t2, 4
+00000870: 40735333    ;         sra   t1, t1, t2           ; y pixels
+00000874: 00035463    ;         bge   t1, zero, show_minimap_y
+00000878: 00000313    ;         li    t1, 0
+0000087C:             ; show_minimap_y:
+0000087C: 00300393    ;         li    t2, 3
+00000880: 00731E33    ;         sll   t3, t1, t2           ; y * 8
+00000884: 006E0E33    ;         add   t3, t3, t1           ; y * 9
+00000888: 006E0E33    ;         add   t3, t3, t1
+0000088C: 006E0E33    ;         add   t3, t3, t1
+00000890: 006E0E33    ;         add   t3, t3, t1           ; y * 13
+00000894: 00900393    ;         li    t2, 9
+00000898: 007E5E33    ;         srl   t3, t3, t2           ; row
+0000089C: 00700393    ;         li    t2, 7
+000008A0: 01C3D463    ;         ble   t3, t2, show_minimap_row
+000008A4: 00038E13    ;         mv    t3, t2
+000008A8:             ; show_minimap_row:
+000008A8: 00300393    ;         li    t2, 3
+000008AC: 007E1E33    ;         sll   t3, t3, t2
+000008B0: 005E0433    ;         add   s0, t3, t0           ; s0 = row * 8 + col
+000008B4: 00000297    ;         la    t0, last_dot
+000008B8: 09C28293    ; 
+000008BC: 0002A503    ;         lw    a0, 0[t0]
+000008C0: 02850063    ;         beq   a0, s0, show_minimap_done
+000008C4: 0082A023    ;         sw    s0, 0[t0]
+000008C8: 0FF00593    ;         li    a1, M_OFF
+000008CC: 3F8000EF    ;         call  matrix_set
+000008D0: 00040513    ;         mv    a0, s0
+000008D4: 0FE00593    ;         li    a1, M_WHITE
+000008D8: 3EC000EF    ;         call  matrix_set
+000008DC: 408000EF    ;         call  matrix_show
+000008E0:             ; show_minimap_done:
+000008E0: 00012403    ;         lw    s0, 0[sp]
+000008E4: 00412083    ;         lw    ra, 4[sp]
+000008E8: 00810113    ;         addi  sp, sp, 8
+000008EC: 00008067    ;         ret
+000008F0:             ; 
+000008F0:             ; ; wait_for_button(): wait for a press and release; mixes the wait into the
+000008F0:             ; ; random numbers so every match is different
+000008F0:             ; wait_for_button:
+000008F0: FF810113    ;         addi  sp, sp, -8
+000008F4: 00112223    ;         sw    ra, 4[sp]
+000008F8: 00812023    ;         sw    s0, 0[sp]
+000008FC: 00000413    ;         li    s0, 0
+00000900:             ; wait_for_button_down:
+00000900: 00140413    ;         addi  s0, s0, 1
+00000904: 218000EF    ;         call  read_buttons
+00000908: FE050CE3    ;         beq   a0, zero, wait_for_button_down
+0000090C: 00040513    ;         mv    a0, s0
+00000910: 108000EF    ;         call  rand_mix
+00000914:             ; wait_for_button_up:
+00000914: 208000EF    ;         call  read_buttons
+00000918: FE051EE3    ;         bne   a0, zero, wait_for_button_up
+0000091C: 00012403    ;         lw    s0, 0[sp]
+00000920: 00412083    ;         lw    ra, 4[sp]
+00000924: 00810113    ;         addi  sp, sp, 8
+00000928: 00008067    ;         ret
+0000092C:             ; 
+0000092C:             ; ; ================================================================ data =====
+0000092C:             ;         ALIGN
+0000092C: 00000000    ; ball_x:         DEFW  0            ; fixed point, 1/16 pixel
+00000930: 00000000    ; ball_y:         DEFW  0
+00000934: 00000000    ; ball_vx:        DEFW  0
+00000938: 00000000    ; ball_vy:        DEFW  0
+0000093C: 00000064    ; pad_you:        DEFW  100          ; left edge in pixels
+00000940: 00000064    ; pad_cpu:        DEFW  100
+00000944: 00000000    ; score_you:      DEFW  0
+00000948: 00000000    ; score_cpu:      DEFW  0
+0000094C: 00000000    ; two_player:     DEFW  0
+00000950: 00000000    ; last_dot:       DEFW  0
+00000954: 50 4F 4E 47 ; title_text:     DEFB  "PONG", 0
+00000958: 00          ; 
+00000959: 50 52 45 53 ; press_text:     DEFB  "PRESS A BUTTON", 0
+0000095D: 53 20 41 20 ; 
+00000961: 42 55 54 54 ; 
+00000965: 4F 4E 00    ; 
+00000968: 59 4F 55 20 ; you_text:       DEFB  "YOU ", 0
+0000096C: 00          ; 
+0000096D: 43 50 55 20 ; cpu_text:       DEFB  "CPU ", 0
+00000971: 00          ; 
+00000972: 50 32 20 00 ; p2_text:        DEFB  "P2 ", 0
+00000976: 59 4F 55 20 ; you_win_text:   DEFB  "YOU WIN", 0
+0000097A: 57 49 4E 00 ; 
+0000097E: 43 50 55 20 ; cpu_win_text:   DEFB  "CPU WINS", 0
+00000982: 57 49 4E 53 ; 
+00000986: 00          ; 
+00000987: 50 32 20 57 ; p2_win_text:    DEFB  "P2 WINS", 0
+0000098B: 49 4E 53 00 ; 
+0000098F:             ; 
+0000098F:             ;         INCLUDE lib.s
+0000098F:             ; ; lib.s - shared routines for the lab board programs.
+0000098F:             ; ;
+0000098F:             ; ; Each program ends with "INCLUDE lib.s", so this code and data sit after the
+0000098F:             ; ; program's own code. Only instructions the COMP22111 core implements are used:
+0000098F:             ; ; lw/sw (no byte or halfword loads/stores), add/sub/and/or/xor, sll/srl/sra by
+0000098F:             ; ; a REGISTER (no slli/srli/srai), addi/andi/ori/xori, beq/bne/blt/bge, jal/jalr,
+0000098F:             ; ; lui/auipc. No mul/div, so there is a shift-and-add multiply below.
+0000098F:             ; ;
+0000098F:             ; ; Calling convention (the standard RISC-V one):
+0000098F:             ; ;   a0-a7  arguments and return values      (caller-saved: may be changed)
+0000098F:             ; ;   t0-t6  temporaries                       (caller-saved: may be changed)
+0000098F:             ; ;   s0-s11 saved registers                   (callee-saved: a function that
+0000098F:             ; ;          uses one pushes it on the stack first and pops it before ret)
+0000098F:             ; ;   ra     return address; a function that calls another saves ra too
+0000098F:             ; ;   sp     stack pointer, grows down from 0xFFFC, kept word aligned
+0000098F:             ; ; Every routine here is a plain function: call it, it returns with ret.
+0000098F:             ; ; Shifting by a constant N is "li tX, N" then sll/srl/sra by tX; shifting left
+0000098F:             ; ; by 1 is just "add x, x, x".
+0000098F:             ; 
+0000098F:             ; ; ------------------------------------------------------------ addresses ----
+0000098F:             ; TIMER0    EQU 0x100000       ; 0x0 count (write starts a countdown), 0x4 frequency
+0000098F:             ; TIMER1    EQU 0x110000
+0000098F:             ; UART      EQU 0x120000       ; 0x0 TX ready, 0x4 TX data
+0000098F:             ; MATRIX    EQU 0x130000       ; 0x0 status / flush, 0x100 + 4*N pixel N
+0000098F:             ; TOUCH     EQU 0x140000       ; 0x0 status (bit 0 = touching), 0x100 + 4*R register R
+0000098F:             ; HAPTIC    EQU 0x180000       ; 0x0 motor on/off
+0000098F:             ; SWITCHES  EQU 0x190000       ; 0x0 buttons, 0x4 blue LEDs
+0000098F:             ; DAC       EQU 0x1B0000       ; 0x0 period ns, 0x4 amplitude, 0x8 status, 0x100 table
+0000098F:             ; JOYSTICK  EQU 0x1C0000       ; 0x0 X1, 0x4 Y1, 0x8 X2, 0xC Y2 (0..0x7FFF, centre 0x3FFF)
+0000098F:             ; BUZZER    EQU 0x1D0000       ; 0x0 note, 0x4 duration ms, 0x8 control
+0000098F:             ; LCD       EQU 0x200000       ; 240 x 320 portrait, RGB565
+0000098F:             ; 
+0000098F:             ; ; LED matrix colours (anything 0..0xFD is a hue)
+0000098F:             ; M_OFF     EQU 0xFF
+0000098F:             ; M_WHITE   EQU 0xFE
+0000098F:             ; M_RED     EQU 0
+0000098F:             ; M_ORANGE  EQU 20
+0000098F:             ; M_YELLOW  EQU 42
+0000098F:             ; M_GREEN   EQU 85
+0000098F:             ; M_CYAN    EQU 127
+0000098F:             ; M_BLUE    EQU 170
+0000098F:             ; M_MAGENTA EQU 212
+0000098F:             ; 
+0000098F:             ; ; ============================================================== memory =====
+00000990:             ;         ALIGN                      ; the program's strings may end mid-word
+00000990:             ; 
+00000990:             ; ; load_byte(a0 = address) -> a0 = the byte stored there (0..255)
+00000990:             ; ; There is no lbu, so load the whole word and shift the byte we want down.
+00000990:             ; ;   word  = mem[address & ~3]
+00000990:             ; ;   shift = (address & 3) * 8          ; little-endian: byte 0 is bits 7..0
+00000990:             ; ;   return (word >> shift) & 0xFF
+00000990:             ; load_byte:
+00000990: FFC57293    ;         andi  t0, a0, -4           ; t0 = address of the word holding the byte
+00000994: 0002A303    ;         lw    t1, 0[t0]
+00000998: 00357293    ;         andi  t0, a0, 3            ; t0 = byte number within the word
+0000099C: 005282B3    ;         add   t0, t0, t0           ; *2
+000009A0: 005282B3    ;         add   t0, t0, t0           ; *4
+000009A4: 005282B3    ;         add   t0, t0, t0           ; *8
+000009A8: 00535333    ;         srl   t1, t1, t0
+000009AC: 0FF37513    ;         andi  a0, t1, 0xFF
+000009B0: 00008067    ;         ret
+000009B4:             ; 
+000009B4:             ; ; mul(a0 = a, a1 = b) -> a0 = a * b (low 32 bits, so signed values work too)
+000009B4:             ; ; Long multiplication in binary: for each 1 bit of b, add a shifted copy of a.
+000009B4:             ; ;   result = 0
+000009B4:             ; ;   while (b != 0) {
+000009B4:             ; ;       if (b & 1) result += a
+000009B4:             ; ;       a = a << 1
+000009B4:             ; ;       b = b >>> 1                     ; logical shift, so a negative b ends too
+000009B4:             ; ;   }
+000009B4:             ; ;   return result
+000009B4:             ; mul:
+000009B4: 00000293    ;         li    t0, 0                ; result
+000009B8: 00100393    ;         li    t2, 1                ; shift amount for srl
+000009BC:             ; mul_loop:
+000009BC: 00058E63    ;         beq   a1, zero, mul_done
+000009C0: 0015F313    ;         andi  t1, a1, 1
+000009C4: 00030463    ;         beq   t1, zero, mul_skip
+000009C8: 00A282B3    ;         add   t0, t0, a0
+000009CC:             ; mul_skip:
+000009CC: 00A50533    ;         add   a0, a0, a0           ; a <<= 1
+000009D0: 0075D5B3    ;         srl   a1, a1, t2           ; b >>= 1
+000009D4: FE9FF06F    ;         j     mul_loop
+000009D8:             ; mul_done:
+000009D8: 00028513    ;         mv    a0, t0
+000009DC: 00008067    ;         ret
+000009E0:             ; 
+000009E0:             ; ; ============================================================== random =====
+000009E0:             ; 
+000009E0:             ; ; rand() -> a0 = next pseudo-random 32-bit number (xorshift32)
+000009E0:             ; ;   x = state
+000009E0:             ; ;   x ^= x << 13;  x ^= x >> 17;  x ^= x << 5
+000009E0:             ; ;   state = x; return x
+000009E0:             ; rand:
+000009E0: 00000297    ;         la    t0, rand_state
+000009E4: 63028293    ; 
+000009E8: 0002A503    ;         lw    a0, 0[t0]
+000009EC: 00D00313    ;         li    t1, 13
+000009F0: 006513B3    ;         sll   t2, a0, t1
+000009F4: 00754533    ;         xor   a0, a0, t2
+000009F8: 01100313    ;         li    t1, 17
+000009FC: 006553B3    ;         srl   t2, a0, t1
+00000A00: 00754533    ;         xor   a0, a0, t2
+00000A04: 00500313    ;         li    t1, 5
+00000A08: 006513B3    ;         sll   t2, a0, t1
+00000A0C: 00754533    ;         xor   a0, a0, t2
+00000A10: 00A2A023    ;         sw    a0, 0[t0]
+00000A14: 00008067    ;         ret
+00000A18:             ; 
+00000A18:             ; ; rand_mix(a0 = value): stir a value (e.g. a frame count at the moment a
+00000A18:             ; ; button was pressed) into the random state, so each game is different.
+00000A18:             ; ;   state ^= value;  if (state == 0) state = 1     ; xorshift must not be 0
+00000A18:             ; rand_mix:
+00000A18: 00000297    ;         la    t0, rand_state
+00000A1C: 5F828293    ; 
+00000A20: 0002A303    ;         lw    t1, 0[t0]
+00000A24: 00A34333    ;         xor   t1, t1, a0
+00000A28: 00031463    ;         bne   t1, zero, rand_mix_ok
+00000A2C: 00100313    ;         li    t1, 1
+00000A30:             ; rand_mix_ok:
+00000A30: 0062A023    ;         sw    t1, 0[t0]
+00000A34: 00008067    ;         ret
+00000A38:             ; 
+00000A38:             ; ; rand_below(a0 = n, n >= 1) -> a0 = random number in 0 .. n-1
+00000A38:             ; ; Take random bits under a mask just big enough for n-1 and retry when the
+00000A38:             ; ; result is too big; with no divide, this avoids "rand % n".
+00000A38:             ; ;   mask = 1;  while (mask < n - 1) mask = mask * 2 + 1
+00000A38:             ; ;   do r = rand() & mask  while (r >= n)
+00000A38:             ; ;   return r
+00000A38:             ; rand_below:
+00000A38: FF410113    ;         addi  sp, sp, -12
+00000A3C: 00112423    ;         sw    ra, 8[sp]
+00000A40: 00812223    ;         sw    s0, 4[sp]
+00000A44: 00912023    ;         sw    s1, 0[sp]
+00000A48: 00050413    ;         mv    s0, a0               ; s0 = n
+00000A4C: FFF50293    ;         addi  t0, a0, -1           ; t0 = n - 1
+00000A50: 00100493    ;         li    s1, 1                ; s1 = mask
+00000A54:             ; rand_below_mask:
+00000A54: 0054D863    ;         bge   s1, t0, rand_below_try
+00000A58: 009484B3    ;         add   s1, s1, s1
+00000A5C: 00148493    ;         addi  s1, s1, 1
+00000A60: FF5FF06F    ;         j     rand_below_mask
+00000A64:             ; rand_below_try:
+00000A64: F7DFF0EF    ;         call  rand
+00000A68: 00957533    ;         and   a0, a0, s1
+00000A6C: FE855CE3    ;         bge   a0, s0, rand_below_try
+00000A70: 00012483    ;         lw    s1, 0[sp]
+00000A74: 00412403    ;         lw    s0, 4[sp]
+00000A78: 00812083    ;         lw    ra, 8[sp]
+00000A7C: 00C10113    ;         addi  sp, sp, 12
+00000A80: 00008067    ;         ret
+00000A84:             ; 
+00000A84:             ; ; ============================================================== timers =====
+00000A84:             ; 
+00000A84:             ; ; ms_to_ticks(a0 = milliseconds) -> a0 = timer ticks for that long
+00000A84:             ; ; The timer's frequency is read from the hardware (0x4). Ticks per ms is
+00000A84:             ; ; freq / 1000; with no divide, use 1/1000 ~= 1/1024 + 1/65536 + 1/131072
+00000A84:             ; ; (0.05% off).
+00000A84:             ; ;   f = TIMER0.frequency
+00000A84:             ; ;   per_ms = (f >> 10) + (f >> 16) + (f >> 17)
+00000A84:             ; ;   return ms * per_ms
+00000A84:             ; ms_to_ticks:
+00000A84: FFC10113    ;         addi  sp, sp, -4
+00000A88: 00112023    ;         sw    ra, 0[sp]
+00000A8C: 001002B7    ;         li    t0, TIMER0
+00000A90: 0042A283    ;         lw    t0, 4[t0]            ; t0 = timer frequency in Hz
+00000A94: 00A00313    ;         li    t1, 10
+00000A98: 0062D3B3    ;         srl   t2, t0, t1
+00000A9C: 01000313    ;         li    t1, 16
+00000AA0: 0062DE33    ;         srl   t3, t0, t1
+00000AA4: 01C383B3    ;         add   t2, t2, t3
+00000AA8: 01100313    ;         li    t1, 17
+00000AAC: 0062DE33    ;         srl   t3, t0, t1
+00000AB0: 01C385B3    ;         add   a1, t2, t3           ; a1 = ticks per millisecond
+00000AB4: F01FF0EF    ;         call  mul                  ; a0 = ms * per_ms
+00000AB8: 00012083    ;         lw    ra, 0[sp]
+00000ABC: 00410113    ;         addi  sp, sp, 4
+00000AC0: 00008067    ;         ret
+00000AC4:             ; 
+00000AC4:             ; ; delay_ms(a0 = milliseconds): busy-wait using timer 0.
+00000AC4:             ; ;   TIMER0.count = ms_to_ticks(ms)
+00000AC4:             ; ;   while (TIMER0.count != 0) {}
+00000AC4:             ; delay_ms:
+00000AC4: FFC10113    ;         addi  sp, sp, -4
+00000AC8: 00112023    ;         sw    ra, 0[sp]
+00000ACC: FB9FF0EF    ;         call  ms_to_ticks
+00000AD0: 001002B7    ;         li    t0, TIMER0
+00000AD4: 00A2A023    ;         sw    a0, 0[t0]            ; start counting down
+00000AD8:             ; delay_ms_wait:
+00000AD8: 0002A303    ;         lw    t1, 0[t0]
+00000ADC: FE031EE3    ;         bne   t1, zero, delay_ms_wait
+00000AE0: 00012083    ;         lw    ra, 0[sp]
+00000AE4: 00410113    ;         addi  sp, sp, 4
+00000AE8: 00008067    ;         ret
+00000AEC:             ; 
+00000AEC:             ; ; frame_start(a0 = milliseconds): start timer 1 counting a frame's length.
+00000AEC:             ; ; Do the frame's work, then frame_wait. Every frame then takes the same time
+00000AEC:             ; ; however much work it did (as long as the work fits).
+00000AEC:             ; frame_start:
+00000AEC: FFC10113    ;         addi  sp, sp, -4
+00000AF0: 00112023    ;         sw    ra, 0[sp]
+00000AF4: F91FF0EF    ;         call  ms_to_ticks
+00000AF8: 001102B7    ;         li    t0, TIMER1
+00000AFC: 00A2A023    ;         sw    a0, 0[t0]
+00000B00: 00012083    ;         lw    ra, 0[sp]
+00000B04: 00410113    ;         addi  sp, sp, 4
+00000B08: 00008067    ;         ret
+00000B0C:             ; 
+00000B0C:             ; ; frame_wait(): wait until timer 1 reaches 0.
+00000B0C:             ; frame_wait:
+00000B0C: 001102B7    ;         li    t0, TIMER1
+00000B10:             ; frame_wait_loop:
+00000B10: 0002A303    ;         lw    t1, 0[t0]
+00000B14: FE031EE3    ;         bne   t1, zero, frame_wait_loop
+00000B18: 00008067    ;         ret
+00000B1C:             ; 
+00000B1C:             ; ; ============================================================== inputs =====
+00000B1C:             ; 
+00000B1C:             ; ; read_buttons() -> a0 = buttons held now, one bit each:
+00000B1C:             ; ;   bit 0..7 = SW1..SW8, bit 8 = joystick 1 button, bit 9 = joystick 2 button
+00000B1C:             ; ; The hardware has SW5-8 in bits 3..0 and SW1-4 in bits 7..4, so swap the
+00000B1C:             ; ; two nibbles.
+00000B1C:             ; ;   raw = SWITCHES[0]
+00000B1C:             ; ;   return ((raw >> 4) & 0xF) | ((raw & 0xF) << 4) | (raw & 0x300)
+00000B1C:             ; read_buttons:
+00000B1C: 001902B7    ;         li    t0, SWITCHES
+00000B20: 0002A283    ;         lw    t0, 0[t0]
+00000B24: 00400393    ;         li    t2, 4
+00000B28: 0072D333    ;         srl   t1, t0, t2
+00000B2C: 00F37313    ;         andi  t1, t1, 0xF          ; SW1-4 -> bits 0..3
+00000B30: 00F2F513    ;         andi  a0, t0, 0xF
+00000B34: 00751533    ;         sll   a0, a0, t2           ; SW5-8 -> bits 4..7
+00000B38: 00656533    ;         or    a0, a0, t1
+00000B3C: 3002F293    ;         andi  t0, t0, 0x300        ; joystick buttons stay where they are
+00000B40: 00556533    ;         or    a0, a0, t0
+00000B44: 00008067    ;         ret
+00000B48:             ; 
+00000B48:             ; ; poll_buttons() -> a0 = buttons held now, a1 = buttons pressed since the
+00000B48:             ; ; last call (were up, now down). Use a1 for "do this once per press".
+00000B48:             ; ;   now = read_buttons()
+00000B48:             ; ;   pressed = now & ~previous
+00000B48:             ; ;   previous = now
+00000B48:             ; poll_buttons:
+00000B48: FFC10113    ;         addi  sp, sp, -4
+00000B4C: 00112023    ;         sw    ra, 0[sp]
+00000B50: FCDFF0EF    ;         call  read_buttons
+00000B54: 00000297    ;         la    t0, buttons_prev
+00000B58: 4C028293    ; 
+00000B5C: 0002A303    ;         lw    t1, 0[t0]
+00000B60: 00A2A023    ;         sw    a0, 0[t0]
+00000B64: FFF34313    ;         xori  t1, t1, -1           ; ~previous
+00000B68: 006575B3    ;         and   a1, a0, t1
+00000B6C: 00012083    ;         lw    ra, 0[sp]
+00000B70: 00410113    ;         addi  sp, sp, 4
+00000B74: 00008067    ;         ret
+00000B78:             ; 
+00000B78:             ; ; joy_dir(a0 = 0 for joystick 1, 1 for joystick 2) -> a0 = x, a1 = y,
+00000B78:             ; ; each -1, 0 or +1 (left/up = -1). Readings are 0..0x7FFF, centre 0x3FFF;
+00000B78:             ; ; the middle half counts as centred.
+00000B78:             ; ;   x = JOYSTICK[stick*8];  y = JOYSTICK[stick*8 + 4]
+00000B78:             ; ;   dir(v) = v < 0x2000 ? -1 : v > 0x6000 ? +1 : 0
+00000B78:             ; joy_dir:
+00000B78: 00A502B3    ;         add   t0, a0, a0
+00000B7C: 005282B3    ;         add   t0, t0, t0
+00000B80: 005282B3    ;         add   t0, t0, t0           ; t0 = stick * 8
+00000B84: 001C0337    ;         li    t1, JOYSTICK
+00000B88: 006282B3    ;         add   t0, t0, t1
+00000B8C: 0002A303    ;         lw    t1, 0[t0]            ; x reading
+00000B90: 0042A383    ;         lw    t2, 4[t0]            ; y reading
+00000B94: 00002E37    ;         li    t3, 0x2000
+00000B98: 00006EB7    ;         li    t4, 0x6000
+00000B9C: 00000513    ;         li    a0, 0
+00000BA0: 01C35463    ;         bge   t1, t3, joy_dir_x_hi
+00000BA4: FFF00513    ;         li    a0, -1
+00000BA8:             ; joy_dir_x_hi:
+00000BA8: 006ED463    ;         ble   t1, t4, joy_dir_y
+00000BAC: 00100513    ;         li    a0, 1
+00000BB0:             ; joy_dir_y:
+00000BB0: 00000593    ;         li    a1, 0
+00000BB4: 01C3D463    ;         bge   t2, t3, joy_dir_y_hi
+00000BB8: FFF00593    ;         li    a1, -1
+00000BBC:             ; joy_dir_y_hi:
+00000BBC: 007ED463    ;         ble   t2, t4, joy_dir_done
+00000BC0: 00100593    ;         li    a1, 1
+00000BC4:             ; joy_dir_done:
+00000BC4: 00008067    ;         ret
+00000BC8:             ; 
+00000BC8:             ; ; read_touch() -> a0 = 1 while the LCD is touched (else 0), a1 = x, a2 = y
+00000BC8:             ; ; Coordinates are LCD pixels (x 0..239, y 0..319). The touch controller's
+00000BC8:             ; ; registers are 8 bits each: XH holds the top 4 bits of x, XL the low 8.
+00000BC8:             ; ;   if (!(TOUCH.status & 1)) return 0
+00000BC8:             ; ;   x = (XH & 0xF) << 8 | XL;  y = (YH & 0xF) << 8 | YL
+00000BC8:             ; read_touch:
+00000BC8: 001402B7    ;         li    t0, TOUCH
+00000BCC: 0002A503    ;         lw    a0, 0[t0]
+00000BD0: 00157513    ;         andi  a0, a0, 1
+00000BD4: 02050C63    ;         beq   a0, zero, read_touch_done
+00000BD8: 00800393    ;         li    t2, 8
+00000BDC: 10C2A303    ;         lw    t1, 0x10C[t0]        ; register 3: P1_XH
+00000BE0: 00F37313    ;         andi  t1, t1, 0xF
+00000BE4: 00731333    ;         sll   t1, t1, t2
+00000BE8: 1102A583    ;         lw    a1, 0x110[t0]        ; register 4: P1_XL
+00000BEC: 0FF5F593    ;         andi  a1, a1, 0xFF
+00000BF0: 0065E5B3    ;         or    a1, a1, t1
+00000BF4: 1142A303    ;         lw    t1, 0x114[t0]        ; register 5: P1_YH
+00000BF8: 00F37313    ;         andi  t1, t1, 0xF
+00000BFC: 00731333    ;         sll   t1, t1, t2
+00000C00: 1182A603    ;         lw    a2, 0x118[t0]        ; register 6: P1_YL
+00000C04: 0FF67613    ;         andi  a2, a2, 0xFF
+00000C08: 00666633    ;         or    a2, a2, t1
+00000C0C:             ; read_touch_done:
+00000C0C: 00008067    ;         ret
+00000C10:             ; 
+00000C10:             ; ; ============================================================= outputs =====
+00000C10:             ; 
+00000C10:             ; ; set_leds(a0): blue LEDs 1-3 = bits 0-2
+00000C10:             ; set_leds:
+00000C10: 001902B7    ;         li    t0, SWITCHES
+00000C14: 00A2A223    ;         sw    a0, 4[t0]
+00000C18: 00008067    ;         ret
+00000C1C:             ; 
+00000C1C:             ; ; beep(a0 = note 1..85 (1 = C2, 13 = C3, 34 = A4), a1 = milliseconds)
+00000C1C:             ; ; Starts the piezo buzzer and returns at once; it stops by itself.
+00000C1C:             ; beep:
+00000C1C: 001D02B7    ;         li    t0, BUZZER
+00000C20: 00A2A023    ;         sw    a0, 0[t0]
+00000C24: 00B2A223    ;         sw    a1, 4[t0]
+00000C28: 00100313    ;         li    t1, 1
+00000C2C: 0062A423    ;         sw    t1, 8[t0]
+00000C30: 00008067    ;         ret
+00000C34:             ; 
+00000C34:             ; ; buzz(a0 = 1 on, 0 off): the haptic motor
+00000C34:             ; buzz:
+00000C34: 001802B7    ;         li    t0, HAPTIC
+00000C38: 00A2A023    ;         sw    a0, 0[t0]
+00000C3C: 00008067    ;         ret
+00000C40:             ; 
+00000C40:             ; ; uart_putc(a0 = character): wait until the UART can send, then send it.
+00000C40:             ; uart_putc:
+00000C40: 001202B7    ;         li    t0, UART
+00000C44:             ; uart_putc_wait:
+00000C44: 0002A303    ;         lw    t1, 0[t0]
+00000C48: FE030EE3    ;         beq   t1, zero, uart_putc_wait
+00000C4C: 00A2A223    ;         sw    a0, 4[t0]
+00000C50: 00008067    ;         ret
+00000C54:             ; 
+00000C54:             ; ; uart_puts(a0 = address of a zero-terminated string)
+00000C54:             ; ;   while ((c = load_byte(p)) != 0) { uart_putc(c); p++ }
+00000C54:             ; uart_puts:
+00000C54: FF810113    ;         addi  sp, sp, -8
+00000C58: 00112223    ;         sw    ra, 4[sp]
+00000C5C: 00812023    ;         sw    s0, 0[sp]
+00000C60: 00050413    ;         mv    s0, a0
+00000C64:             ; uart_puts_loop:
+00000C64: 00040513    ;         mv    a0, s0
+00000C68: D29FF0EF    ;         call  load_byte
+00000C6C: 00050863    ;         beq   a0, zero, uart_puts_done
+00000C70: FD1FF0EF    ;         call  uart_putc
+00000C74: 00140413    ;         addi  s0, s0, 1
+00000C78: FEDFF06F    ;         j     uart_puts_loop
+00000C7C:             ; uart_puts_done:
+00000C7C: 00012403    ;         lw    s0, 0[sp]
+00000C80: 00412083    ;         lw    ra, 4[sp]
+00000C84: 00810113    ;         addi  sp, sp, 8
+00000C88: 00008067    ;         ret
+00000C8C:             ; 
+00000C8C:             ; ; ========================================================== LED matrix =====
+00000C8C:             ; ; The 8x8 matrix has a 64-byte frame buffer (pixel N = row*8 + col, top-left
+00000C8C:             ; ; first). Writes collect there; matrix_show sends the frame to the LEDs over
+00000C8C:             ; ; I2C, which takes ~1.6 ms; the status register reads 1 until it is done.
+00000C8C:             ; 
+00000C8C:             ; ; matrix_wait(): wait for a frame send in progress to finish
+00000C8C:             ; matrix_wait:
+00000C8C: 001302B7    ;         li    t0, MATRIX
+00000C90:             ; matrix_wait_loop:
+00000C90: 0002A303    ;         lw    t1, 0[t0]
+00000C94: FE031EE3    ;         bne   t1, zero, matrix_wait_loop
+00000C98: 00008067    ;         ret
+00000C9C:             ; 
+00000C9C:             ; ; matrix_fill(a0 = colour): set all 64 pixels
+00000C9C:             ; ;   for (i = 0; i < 64; i++) frame[i] = colour
+00000C9C:             ; matrix_fill:
+00000C9C: 001302B7    ;         li    t0, MATRIX
+00000CA0:             ; matrix_fill_wait:
+00000CA0: 0002A303    ;         lw    t1, 0[t0]
+00000CA4: FE031EE3    ;         bne   t1, zero, matrix_fill_wait
+00000CA8: 10028313    ;         addi  t1, t0, 0x100        ; t1 = &frame[0]
+00000CAC: 04000393    ;         li    t2, 64
+00000CB0:             ; matrix_fill_loop:
+00000CB0: 00A32023    ;         sw    a0, 0[t1]
+00000CB4: 00430313    ;         addi  t1, t1, 4
+00000CB8: FFF38393    ;         addi  t2, t2, -1
+00000CBC: FE039AE3    ;         bne   t2, zero, matrix_fill_loop
+00000CC0: 00008067    ;         ret
+00000CC4:             ; 
+00000CC4:             ; ; matrix_set(a0 = pixel 0..63, a1 = colour)
+00000CC4:             ; ;   frame[pixel] = colour            ; each pixel register is a word apart
+00000CC4:             ; matrix_set:
+00000CC4: 001302B7    ;         li    t0, MATRIX
+00000CC8:             ; matrix_set_wait:
+00000CC8: 0002A303    ;         lw    t1, 0[t0]
+00000CCC: FE031EE3    ;         bne   t1, zero, matrix_set_wait
+00000CD0: 00A50333    ;         add   t1, a0, a0
+00000CD4: 00630333    ;         add   t1, t1, t1           ; pixel * 4
+00000CD8: 00530333    ;         add   t1, t1, t0
+00000CDC: 10B32023    ;         sw    a1, 0x100[t1]
+00000CE0: 00008067    ;         ret
+00000CE4:             ; 
+00000CE4:             ; ; matrix_show(): send the frame buffer to the LEDs
+00000CE4:             ; matrix_show:
+00000CE4: 001302B7    ;         li    t0, MATRIX
+00000CE8:             ; matrix_show_wait:
+00000CE8: 0002A303    ;         lw    t1, 0[t0]
+00000CEC: FE031EE3    ;         bne   t1, zero, matrix_show_wait
+00000CF0: 00100313    ;         li    t1, 1
+00000CF4: 0062A023    ;         sw    t1, 0[t0]
+00000CF8: 00008067    ;         ret
+00000CFC:             ; 
+00000CFC:             ; ; ================================================================= LCD =====
+00000CFC:             ; ; Colours are RGB565: rrrrrggggggbbbbb.
+00000CFC:             ; 
+00000CFC:             ; ; lcd_wait(): wait until the LCD has finished its last command
+00000CFC:             ; lcd_wait:
+00000CFC: 002002B7    ;         li    t0, LCD
+00000D00:             ; lcd_wait_loop:
+00000D00: 0002A303    ;         lw    t1, 0[t0]
+00000D04: FE031EE3    ;         bne   t1, zero, lcd_wait_loop
+00000D08: 00008067    ;         ret
+00000D0C:             ; 
+00000D0C:             ; ; lcd_init(): reset the LCD, wake it up, select RGB565 and switch it on.
+00000D0C:             ; ; The controller needs time after reset and after leaving sleep.
+00000D0C:             ; lcd_init:
+00000D0C: FFC10113    ;         addi  sp, sp, -4
+00000D10: 00112023    ;         sw    ra, 0[sp]
+00000D14: 002002B7    ;         li    t0, LCD
+00000D18: 0202A623    ;         sw    zero, 0x2C[t0]       ; software reset
+00000D1C: 09600513    ;         li    a0, 150
+00000D20: DA5FF0EF    ;         call  delay_ms
+00000D24: 002002B7    ;         li    t0, LCD
+00000D28: 0002AC23    ;         sw    zero, 0x18[t0]       ; exit sleep
+00000D2C: 09600513    ;         li    a0, 150
+00000D30: D95FF0EF    ;         call  delay_ms
+00000D34: FC9FF0EF    ;         call  lcd_wait
+00000D38: 0002AE23    ;         sw    zero, 0x1C[t0]       ; RGB565 colour mode
+00000D3C: FC1FF0EF    ;         call  lcd_wait
+00000D40: 0202A023    ;         sw    zero, 0x20[t0]       ; display on
+00000D44: FB9FF0EF    ;         call  lcd_wait
+00000D48: 00012083    ;         lw    ra, 0[sp]
+00000D4C: 00410113    ;         addi  sp, sp, 4
+00000D50: 00008067    ;         ret
+00000D54:             ; 
+00000D54:             ; ; lcd_rect(a0 = x, a1 = y, a2 = width, a3 = height, a4 = colour)
+00000D54:             ; ; Fill a rectangle using the LCD's rectangle engine. Leaves a0-a4 unchanged,
+00000D54:             ; ; so callers can draw several rectangles changing only what differs.
+00000D54:             ; ;   if (width <= 0 || height <= 0) return
+00000D54:             ; ;   wait until idle
+00000D54:             ; ;   X1 = x;  X2 = x + width - 1;  Y1 = y;  Y2 = y + height - 1
+00000D54:             ; ;   COLOUR = colour;  DRAW = 1
+00000D54:             ; lcd_rect:
+00000D54: 04C05063    ;         bge   zero, a2, lcd_rect_done
+00000D58: 02D05E63    ;         bge   zero, a3, lcd_rect_done
+00000D5C: 002002B7    ;         li    t0, LCD
+00000D60:             ; lcd_rect_wait:
+00000D60: 0002A303    ;         lw    t1, 0[t0]
+00000D64: FE031EE3    ;         bne   t1, zero, lcd_rect_wait
+00000D68: 04A2A223    ;         sw    a0, 0x44[t0]         ; X1
+00000D6C: 00C50333    ;         add   t1, a0, a2
+00000D70: FFF30313    ;         addi  t1, t1, -1
+00000D74: 0462A423    ;         sw    t1, 0x48[t0]         ; X2
+00000D78: 04B2A623    ;         sw    a1, 0x4C[t0]         ; Y1
+00000D7C: 00D58333    ;         add   t1, a1, a3
+00000D80: FFF30313    ;         addi  t1, t1, -1
+00000D84: 0462A823    ;         sw    t1, 0x50[t0]         ; Y2
+00000D88: 04E2AA23    ;         sw    a4, 0x54[t0]         ; colour
+00000D8C: 00100313    ;         li    t1, 1
+00000D90: 0462A023    ;         sw    t1, 0x40[t0]         ; go
+00000D94:             ; lcd_rect_done:
+00000D94: 00008067    ;         ret
+00000D98:             ; 
+00000D98:             ; ; lcd_clear(a0 = colour): fill the whole screen
+00000D98:             ; lcd_clear:
+00000D98: FFC10113    ;         addi  sp, sp, -4
+00000D9C: 00112023    ;         sw    ra, 0[sp]
+00000DA0: 00050713    ;         mv    a4, a0
+00000DA4: 00000513    ;         li    a0, 0
+00000DA8: 00000593    ;         li    a1, 0
+00000DAC: 0F000613    ;         li    a2, 240
+00000DB0: 14000693    ;         li    a3, 320
+00000DB4: FA1FF0EF    ;         call  lcd_rect
+00000DB8: 00012083    ;         lw    ra, 0[sp]
+00000DBC: 00410113    ;         addi  sp, sp, 4
+00000DC0: 00008067    ;         ret
+00000DC4:             ; 
+00000DC4:             ; ; ================================================================ text =====
+00000DC4:             ; ; Characters are 3x5 font pixels; each font pixel is drawn as a scale x scale
+00000DC4:             ; ; square, so a character is 3*scale wide and 5*scale tall. Text advances
+00000DC4:             ; ; 4*scale per character (one font pixel of space). Only lit pixels are drawn:
+00000DC4:             ; ; clear the background first with lcd_rect if you need to.
+00000DC4:             ; 
+00000DC4:             ; ; draw_char(a0 = ASCII code, a1 = x, a2 = y, a3 = colour, a4 = scale)
+00000DC4:             ; ;   if (c is 'a'..'z') c -= 32                  ; font has upper case only
+00000DC4:             ; ;   if (c < 32 || c > 95) return
+00000DC4:             ; ;   bits = font[c - 32]
+00000DC4:             ; ;   for (row = 0; row < 5; row++)
+00000DC4:             ; ;       for (col = 0; col < 3; col++) {
+00000DC4:             ; ;           if (bits & 0x4000) lcd_rect(x + col*scale, y + row*scale, scale, scale, colour)
+00000DC4:             ; ;           bits <<= 1                          ; next pixel into bit 14
+00000DC4:             ; ;       }
+00000DC4:             ; draw_char:
+00000DC4: FDC10113    ;         addi  sp, sp, -36
+00000DC8: 02112023    ;         sw    ra, 32[sp]
+00000DCC: 00812E23    ;         sw    s0, 28[sp]
+00000DD0: 00912C23    ;         sw    s1, 24[sp]
+00000DD4: 01212A23    ;         sw    s2, 20[sp]
+00000DD8: 01312823    ;         sw    s3, 16[sp]
+00000DDC: 01412623    ;         sw    s4, 12[sp]
+00000DE0: 01512423    ;         sw    s5, 8[sp]
+00000DE4: 01612223    ;         sw    s6, 4[sp]
+00000DE8: 01712023    ;         sw    s7, 0[sp]
+00000DEC: 06100293    ;         li    t0, 97               ; 'a'
+00000DF0: 00554863    ;         blt   a0, t0, draw_char_upper
+00000DF4: 07A00293    ;         li    t0, 122              ; 'z'
+00000DF8: 00A2C463    ;         bgt   a0, t0, draw_char_upper
+00000DFC: FE050513    ;         addi  a0, a0, -32
+00000E00:             ; draw_char_upper:
+00000E00: FE050513    ;         addi  a0, a0, -32          ; index into the font
+00000E04: 08054063    ;         blt   a0, zero, draw_char_done
+00000E08: 04000293    ;         li    t0, 64
+00000E0C: 06555C63    ;         bge   a0, t0, draw_char_done
+00000E10: 00A50533    ;         add   a0, a0, a0
+00000E14: 00A50533    ;         add   a0, a0, a0           ; index * 4
+00000E18: 00000297    ;         la    t0, font
+00000E1C: 21C28293    ; 
+00000E20: 00A282B3    ;         add   t0, t0, a0
+00000E24: 0002A403    ;         lw    s0, 0[t0]            ; s0 = glyph bits
+00000E28: 00058B93    ;         mv    s7, a1               ; s7 = left edge
+00000E2C: 00060913    ;         mv    s2, a2               ; s2 = y of this row
+00000E30: 00068A93    ;         mv    s5, a3               ; s5 = colour
+00000E34: 00070B13    ;         mv    s6, a4               ; s6 = scale
+00000E38: 00500A13    ;         li    s4, 5                ; s4 = rows left
+00000E3C:             ; draw_char_row:
+00000E3C: 000B8493    ;         mv    s1, s7               ; s1 = x of this pixel
+00000E40: 00300993    ;         li    s3, 3                ; s3 = columns left
+00000E44:             ; draw_char_col:
+00000E44: 000042B7    ;         li    t0, 0x4000
+00000E48: 005472B3    ;         and   t0, s0, t0
+00000E4C: 00028E63    ;         beq   t0, zero, draw_char_next
+00000E50: 00048513    ;         mv    a0, s1
+00000E54: 00090593    ;         mv    a1, s2
+00000E58: 000B0613    ;         mv    a2, s6
+00000E5C: 000B0693    ;         mv    a3, s6
+00000E60: 000A8713    ;         mv    a4, s5
+00000E64: EF1FF0EF    ;         call  lcd_rect
+00000E68:             ; draw_char_next:
+00000E68: 00840433    ;         add   s0, s0, s0           ; bits <<= 1
+00000E6C: 016484B3    ;         add   s1, s1, s6           ; x += scale
+00000E70: FFF98993    ;         addi  s3, s3, -1
+00000E74: FC0998E3    ;         bne   s3, zero, draw_char_col
+00000E78: 01690933    ;         add   s2, s2, s6           ; y += scale
+00000E7C: FFFA0A13    ;         addi  s4, s4, -1
+00000E80: FA0A1EE3    ;         bne   s4, zero, draw_char_row
+00000E84:             ; draw_char_done:
+00000E84: 00012B83    ;         lw    s7, 0[sp]
+00000E88: 00412B03    ;         lw    s6, 4[sp]
+00000E8C: 00812A83    ;         lw    s5, 8[sp]
+00000E90: 00C12A03    ;         lw    s4, 12[sp]
+00000E94: 01012983    ;         lw    s3, 16[sp]
+00000E98: 01412903    ;         lw    s2, 20[sp]
+00000E9C: 01812483    ;         lw    s1, 24[sp]
+00000EA0: 01C12403    ;         lw    s0, 28[sp]
+00000EA4: 02012083    ;         lw    ra, 32[sp]
+00000EA8: 02410113    ;         addi  sp, sp, 36
+00000EAC: 00008067    ;         ret
+00000EB0:             ; 
+00000EB0:             ; ; draw_string(a0 = address of zero-terminated string, a1 = x, a2 = y,
+00000EB0:             ; ;             a3 = colour, a4 = scale) -> a0 = x just after the text
+00000EB0:             ; ;   while ((c = load_byte(p++)) != 0) { draw_char(c, x, y, colour, scale); x += 4*scale }
+00000EB0:             ; draw_string:
+00000EB0: FE410113    ;         addi  sp, sp, -28
+00000EB4: 00112C23    ;         sw    ra, 24[sp]
+00000EB8: 00812A23    ;         sw    s0, 20[sp]
+00000EBC: 00912823    ;         sw    s1, 16[sp]
+00000EC0: 01212623    ;         sw    s2, 12[sp]
+00000EC4: 01312423    ;         sw    s3, 8[sp]
+00000EC8: 01412223    ;         sw    s4, 4[sp]
+00000ECC: 01512023    ;         sw    s5, 0[sp]
+00000ED0: 00050413    ;         mv    s0, a0               ; s0 = pointer into the string
+00000ED4: 00058493    ;         mv    s1, a1               ; s1 = x
+00000ED8: 00060913    ;         mv    s2, a2               ; s2 = y
+00000EDC: 00068993    ;         mv    s3, a3               ; s3 = colour
+00000EE0: 00070A13    ;         mv    s4, a4               ; s4 = scale
+00000EE4: 00E70AB3    ;         add   s5, a4, a4
+00000EE8: 015A8AB3    ;         add   s5, s5, s5           ; s5 = advance = 4 * scale
+00000EEC:             ; draw_string_loop:
+00000EEC: 00040513    ;         mv    a0, s0
+00000EF0: AA1FF0EF    ;         call  load_byte
+00000EF4: 02050263    ;         beq   a0, zero, draw_string_done
+00000EF8: 00048593    ;         mv    a1, s1
+00000EFC: 00090613    ;         mv    a2, s2
+00000F00: 00098693    ;         mv    a3, s3
+00000F04: 000A0713    ;         mv    a4, s4
+00000F08: EBDFF0EF    ;         call  draw_char
+00000F0C: 00140413    ;         addi  s0, s0, 1
+00000F10: 015484B3    ;         add   s1, s1, s5
+00000F14: FD9FF06F    ;         j     draw_string_loop
+00000F18:             ; draw_string_done:
+00000F18: 00048513    ;         mv    a0, s1
+00000F1C: 00012A83    ;         lw    s5, 0[sp]
+00000F20: 00412A03    ;         lw    s4, 4[sp]
+00000F24: 00812983    ;         lw    s3, 8[sp]
+00000F28: 00C12903    ;         lw    s2, 12[sp]
+00000F2C: 01012483    ;         lw    s1, 16[sp]
+00000F30: 01412403    ;         lw    s0, 20[sp]
+00000F34: 01812083    ;         lw    ra, 24[sp]
+00000F38: 01C10113    ;         addi  sp, sp, 28
+00000F3C: 00008067    ;         ret
+00000F40:             ; 
+00000F40:             ; ; draw_number(a0 = value 0..9999999, a1 = x, a2 = y, a3 = colour, a4 = scale)
+00000F40:             ; ;   -> a0 = x just after the number
+00000F40:             ; ; Decimal without divide: count how many times each power of ten fits.
+00000F40:             ; ;   started = false
+00000F40:             ; ;   for p in [1000000, 100000, 10000, 1000, 100, 10, 1]:
+00000F40:             ; ;       digit = 0;  while (value >= p) { value -= p; digit++ }
+00000F40:             ; ;       if (digit != 0 || started || p == 1) {
+00000F40:             ; ;           draw_char('0' + digit, x, y, colour, scale);  x += 4*scale;  started = true
+00000F40:             ; ;       }
+00000F40:             ; draw_number:
+00000F40: FE010113    ;         addi  sp, sp, -32
+00000F44: 00112E23    ;         sw    ra, 28[sp]
+00000F48: 00812C23    ;         sw    s0, 24[sp]
+00000F4C: 00912A23    ;         sw    s1, 20[sp]
+00000F50: 01212823    ;         sw    s2, 16[sp]
+00000F54: 01312623    ;         sw    s3, 12[sp]
+00000F58: 01412423    ;         sw    s4, 8[sp]
+00000F5C: 01512223    ;         sw    s5, 4[sp]
+00000F60: 01612023    ;         sw    s6, 0[sp]
+00000F64: 00050413    ;         mv    s0, a0               ; s0 = value still to print
+00000F68: 00058493    ;         mv    s1, a1               ; s1 = x
+00000F6C: 00060913    ;         mv    s2, a2
+00000F70: 00068993    ;         mv    s3, a3
+00000F74: 00070A13    ;         mv    s4, a4
+00000F78: 00000A97    ;         la    s5, powers_of_ten    ; s5 = pointer to the current power
+00000F7C: 0A0A8A93    ; 
+00000F80: 00000B13    ;         li    s6, 0                ; s6 = started
+00000F84:             ; draw_number_power:
+00000F84: 000AA283    ;         lw    t0, 0[s5]            ; t0 = p
+00000F88: 00000313    ;         li    t1, 0                ; t1 = digit
+00000F8C:             ; draw_number_count:
+00000F8C: 00544863    ;         blt   s0, t0, draw_number_digit
+00000F90: 40540433    ;         sub   s0, s0, t0
+00000F94: 00130313    ;         addi  t1, t1, 1
+00000F98: FF5FF06F    ;         j     draw_number_count
+00000F9C:             ; draw_number_digit:
+00000F9C: 00031863    ;         bne   t1, zero, draw_number_show
+00000FA0: 000B1663    ;         bne   s6, zero, draw_number_show
+00000FA4: 00100393    ;         li    t2, 1
+00000FA8: 02729663    ;         bne   t0, t2, draw_number_next ; leading zero: skip (but always show the last digit)
+00000FAC:             ; draw_number_show:
+00000FAC: 00100B13    ;         li    s6, 1
+00000FB0: 03030513    ;         addi  a0, t1, 48           ; '0' + digit
+00000FB4: 00048593    ;         mv    a1, s1
+00000FB8: 00090613    ;         mv    a2, s2
+00000FBC: 00098693    ;         mv    a3, s3
+00000FC0: 000A0713    ;         mv    a4, s4
+00000FC4: E01FF0EF    ;         call  draw_char
+00000FC8: 014A02B3    ;         add   t0, s4, s4
+00000FCC: 005282B3    ;         add   t0, t0, t0
+00000FD0: 005484B3    ;         add   s1, s1, t0           ; x += 4 * scale
+00000FD4:             ; draw_number_next:
+00000FD4: 000AA283    ;         lw    t0, 0[s5]
+00000FD8: 004A8A93    ;         addi  s5, s5, 4
+00000FDC: 00100393    ;         li    t2, 1
+00000FE0: FA7292E3    ;         bne   t0, t2, draw_number_power   ; stop after p == 1
+00000FE4: 00048513    ;         mv    a0, s1
+00000FE8: 00012B03    ;         lw    s6, 0[sp]
+00000FEC: 00412A83    ;         lw    s5, 4[sp]
+00000FF0: 00812A03    ;         lw    s4, 8[sp]
+00000FF4: 00C12983    ;         lw    s3, 12[sp]
+00000FF8: 01012903    ;         lw    s2, 16[sp]
+00000FFC: 01412483    ;         lw    s1, 20[sp]
+00001000: 01812403    ;         lw    s0, 24[sp]
+00001004: 01C12083    ;         lw    ra, 28[sp]
+00001008: 02010113    ;         addi  sp, sp, 32
+0000100C: 00008067    ;         ret
+00001010:             ; 
+00001010:             ; ; ================================================================ data =====
+00001010:             ;         ALIGN
+00001010: 2545F491    ; rand_state:     DEFW  0x2545F491
+00001014: 00000000    ; buttons_prev:   DEFW  0
+00001018: 000F4240    ; powers_of_ten:  DEFW  1000000, 100000, 10000, 1000, 100, 10, 1
+0000101C: 000186A0    ; 
+00001020: 00002710    ; 
+00001024: 000003E8    ; 
+00001028: 00000064    ; 
+0000102C: 0000000A    ; 
+00001030: 00000001    ; 
+00001034:             ; 
+00001034:             ;         INCLUDE font.s
+00001034:             ; ; font.s - 3x5 pixel font for draw_char (generated by tools/gen_tables.py).
+00001034:             ; ; One word per character, codes 32 (space) to 95 ('_'). 15 bits: bit 14 is
+00001034:             ; ; the top-left pixel, then left to right, top to bottom; bit 0 bottom-right.
+00001034:             ;         ALIGN
+00001034:             ; font:
+00001034: 00000000    ;         DEFW  0x0000            ; ' '
+00001038: 00002482    ;         DEFW  0x2482            ; '!'
+0000103C: 00000000    ;         DEFW  0x0000            ; '"'
+00001040: 00005F7D    ;         DEFW  0x5F7D            ; '#'
+00001044: 00000000    ;         DEFW  0x0000            ; '$'
+00001048: 00000000    ;         DEFW  0x0000            ; '%'
+0000104C: 00000000    ;         DEFW  0x0000            ; '&'
+00001050: 00002400    ;         DEFW  0x2400            ; '''
+00001054: 00002922    ;         DEFW  0x2922            ; '('
+00001058: 0000224A    ;         DEFW  0x224A            ; ')'
+0000105C: 00000AA8    ;         DEFW  0x0AA8            ; '*'
+00001060: 000005D0    ;         DEFW  0x05D0            ; '+'
+00001064: 00000014    ;         DEFW  0x0014            ; ','
+00001068: 000001C0    ;         DEFW  0x01C0            ; '-'
+0000106C: 00000002    ;         DEFW  0x0002            ; '.'
+00001070: 000012A4    ;         DEFW  0x12A4            ; '/'
+00001074: 00007B6F    ;         DEFW  0x7B6F            ; '0'
+00001078: 00002C97    ;         DEFW  0x2C97            ; '1'
+0000107C: 000073E7    ;         DEFW  0x73E7            ; '2'
+00001080: 000072CF    ;         DEFW  0x72CF            ; '3'
+00001084: 00005BC9    ;         DEFW  0x5BC9            ; '4'
+00001088: 000079CF    ;         DEFW  0x79CF            ; '5'
+0000108C: 000079EF    ;         DEFW  0x79EF            ; '6'
+00001090: 00007292    ;         DEFW  0x7292            ; '7'
+00001094: 00007BEF    ;         DEFW  0x7BEF            ; '8'
+00001098: 00007BCF    ;         DEFW  0x7BCF            ; '9'
+0000109C: 00000410    ;         DEFW  0x0410            ; ':'
+000010A0: 00000000    ;         DEFW  0x0000            ; semicolon
+000010A4: 00001511    ;         DEFW  0x1511            ; '<'
+000010A8: 00000E38    ;         DEFW  0x0E38            ; '='
+000010AC: 00004454    ;         DEFW  0x4454            ; '>'
+000010B0: 000072C2    ;         DEFW  0x72C2            ; '?'
+000010B4: 00000000    ;         DEFW  0x0000            ; '@'
+000010B8: 00002BED    ;         DEFW  0x2BED            ; 'A'
+000010BC: 00006BAE    ;         DEFW  0x6BAE            ; 'B'
+000010C0: 00003923    ;         DEFW  0x3923            ; 'C'
+000010C4: 00006B6E    ;         DEFW  0x6B6E            ; 'D'
+000010C8: 000079A7    ;         DEFW  0x79A7            ; 'E'
+000010CC: 000079A4    ;         DEFW  0x79A4            ; 'F'
+000010D0: 0000396B    ;         DEFW  0x396B            ; 'G'
+000010D4: 00005BED    ;         DEFW  0x5BED            ; 'H'
+000010D8: 00007497    ;         DEFW  0x7497            ; 'I'
+000010DC: 0000126A    ;         DEFW  0x126A            ; 'J'
+000010E0: 00005BAD    ;         DEFW  0x5BAD            ; 'K'
+000010E4: 00004927    ;         DEFW  0x4927            ; 'L'
+000010E8: 00005FED    ;         DEFW  0x5FED            ; 'M'
+000010EC: 00007B6D    ;         DEFW  0x7B6D            ; 'N'
+000010F0: 00002B6A    ;         DEFW  0x2B6A            ; 'O'
+000010F4: 00006BA4    ;         DEFW  0x6BA4            ; 'P'
+000010F8: 00002B73    ;         DEFW  0x2B73            ; 'Q'
+000010FC: 00006BAD    ;         DEFW  0x6BAD            ; 'R'
+00001100: 0000388E    ;         DEFW  0x388E            ; 'S'
+00001104: 00007492    ;         DEFW  0x7492            ; 'T'
+00001108: 00005B6F    ;         DEFW  0x5B6F            ; 'U'
+0000110C: 00005B6A    ;         DEFW  0x5B6A            ; 'V'
+00001110: 00005BFD    ;         DEFW  0x5BFD            ; 'W'
+00001114: 00005AAD    ;         DEFW  0x5AAD            ; 'X'
+00001118: 00005A92    ;         DEFW  0x5A92            ; 'Y'
+0000111C: 000072A7    ;         DEFW  0x72A7            ; 'Z'
+00001120: 00000000    ;         DEFW  0x0000            ; '['
+00001124: 00000000    ;         DEFW  0x0000            ; '\'
+00001128: 00000000    ;         DEFW  0x0000            ; ']'
+0000112C: 00000000    ;         DEFW  0x0000            ; '^'
+00001130: 00000007    ;         DEFW  0x0007            ; '_'
+00001134:             ; 
+00001134:             ; 
+00001134:             ; 
+
+Symbol Table: Labels
+: FRAME_MS                          0000000F  Value
+: BALL                              00000006  Value
+: PAD_W                             00000028  Value
+: PAD_H                             00000006  Value
+: TOP_PAD_Y                         0000001A  Value
+: BOT_PAD_Y                         00000132  Value
+: FIELD_TOP                         00000014  Value
+: PAD_SPEED                         00000004  Value
+: CPU_SPEED                         00000003  Value
+: CPU_SIGHT                         000000AA  Value
+: WIN_SCORE                         00000007  Value
+: MAX_VY                            00000070  Value
+: C_BG                              00000000  Value
+: C_BAR                             000018E3  Value
+: C_BALL                            0000FFFF  Value
+: C_YOU                             000007FF  Value
+: C_CPU                             0000F81F  Value
+: C_TEXT                            0000FFFF  Value
+: start                             00000000  Label
+: new_match                         00000054  Label
+: new_rally                         000000A4  Label
+: rally_loop                        000000AC  Label
+: point                             000000D0  Label
+: point_add                         000000E8  Label
+: match_over                        00000150  Label
+: match_text                        000001A8  Label
+: serve                             000001D0  Label
+: serve_down                        00000218  Label
+: move_you                          00000250  Label
+: move_you_t1                       00000280  Label
+: move_you_stick                    00000290  Label
+: move_you_sw4                      000002AC  Label
+: move_you_speed                    000002B8  Label
+: move_you_go                       000002CC  Label
+: move_top                          000002EC  Label
+: move_top_mode                     00000310  Label
+: move_top_cpu                      00000330  Label
+: move_top_aim                      00000378  Label
+: move_top_c1                       00000398  Label
+: move_top_go                       000003A4  Label
+: move_paddle                       000003C8  Label
+: move_paddle_lo                    000003EC  Label
+: move_paddle_hi                    000003F8  Label
+: move_paddle_left                  00000430  Label
+: move_paddle_done                  0000044C  Label
+: move_ball                         00000464  Label
+: move_ball_right                   000004C8  Label
+: move_ball_flipx                   000004DC  Label
+: move_ball_paddles                 000004FC  Label
+: move_ball_vy_down                 00000574  Label
+: move_ball_up                      00000580  Label
+: move_ball_vy_up                   000005E0  Label
+: move_ball_out                     000005EC  Label
+: move_ball_store                   00000604  Label
+: move_ball_hidden                  00000648  Label
+: move_ball_done                    0000064C  Label
+: paddle_hit                        00000668  Label
+: paddle_hit_miss                   000006B4  Label
+: erase_ball                        000006C0  Label
+: erase_ball_done                   0000070C  Label
+: draw_paddles                      00000718  Label
+: draw_scores                       00000768  Label
+: draw_scores_top                   000007AC  Label
+: show_minimap                      00000830  Label
+: show_minimap_y                    0000087C  Label
+: show_minimap_row                  000008A8  Label
+: show_minimap_done                 000008E0  Label
+: wait_for_button                   000008F0  Label
+: wait_for_button_down              00000900  Label
+: wait_for_button_up                00000914  Label
+: ball_x                            0000092C  Label
+: ball_y                            00000930  Label
+: ball_vx                           00000934  Label
+: ball_vy                           00000938  Label
+: pad_you                           0000093C  Label
+: pad_cpu                           00000940  Label
+: score_you                         00000944  Label
+: score_cpu                         00000948  Label
+: two_player                        0000094C  Label
+: last_dot                          00000950  Label
+: title_text                        00000954  Label
+: press_text                        00000959  Label
+: you_text                          00000968  Label
+: cpu_text                          0000096D  Label
+: p2_text                           00000972  Label
+: you_win_text                      00000976  Label
+: cpu_win_text                      0000097E  Label
+: p2_win_text                       00000987  Label
+: TIMER0                            00100000  Value
+: TIMER1                            00110000  Value
+: UART                              00120000  Value
+: MATRIX                            00130000  Value
+: TOUCH                             00140000  Value
+: HAPTIC                            00180000  Value
+: SWITCHES                          00190000  Value
+: DAC                               001B0000  Value
+: JOYSTICK                          001C0000  Value
+: BUZZER                            001D0000  Value
+: LCD                               00200000  Value
+: M_OFF                             000000FF  Value
+: M_WHITE                           000000FE  Value
+: M_RED                             00000000  Value
+: M_ORANGE                          00000014  Value
+: M_YELLOW                          0000002A  Value
+: M_GREEN                           00000055  Value
+: M_CYAN                            0000007F  Value
+: M_BLUE                            000000AA  Value
+: M_MAGENTA                         000000D4  Value
+: load_byte                         00000990  Label
+: mul                               000009B4  Label
+: mul_loop                          000009BC  Label
+: mul_skip                          000009CC  Label
+: mul_done                          000009D8  Label
+: rand                              000009E0  Label
+: rand_mix                          00000A18  Label
+: rand_mix_ok                       00000A30  Label
+: rand_below                        00000A38  Label
+: rand_below_mask                   00000A54  Label
+: rand_below_try                    00000A64  Label
+: ms_to_ticks                       00000A84  Label
+: delay_ms                          00000AC4  Label
+: delay_ms_wait                     00000AD8  Label
+: frame_start                       00000AEC  Label
+: frame_wait                        00000B0C  Label
+: frame_wait_loop                   00000B10  Label
+: read_buttons                      00000B1C  Label
+: poll_buttons                      00000B48  Label
+: joy_dir                           00000B78  Label
+: joy_dir_x_hi                      00000BA8  Label
+: joy_dir_y                         00000BB0  Label
+: joy_dir_y_hi                      00000BBC  Label
+: joy_dir_done                      00000BC4  Label
+: read_touch                        00000BC8  Label
+: read_touch_done                   00000C0C  Label
+: set_leds                          00000C10  Label
+: beep                              00000C1C  Label
+: buzz                              00000C34  Label
+: uart_putc                         00000C40  Label
+: uart_putc_wait                    00000C44  Label
+: uart_puts                         00000C54  Label
+: uart_puts_loop                    00000C64  Label
+: uart_puts_done                    00000C7C  Label
+: matrix_wait                       00000C8C  Label
+: matrix_wait_loop                  00000C90  Label
+: matrix_fill                       00000C9C  Label
+: matrix_fill_wait                  00000CA0  Label
+: matrix_fill_loop                  00000CB0  Label
+: matrix_set                        00000CC4  Label
+: matrix_set_wait                   00000CC8  Label
+: matrix_show                       00000CE4  Label
+: matrix_show_wait                  00000CE8  Label
+: lcd_wait                          00000CFC  Label
+: lcd_wait_loop                     00000D00  Label
+: lcd_init                          00000D0C  Label
+: lcd_rect                          00000D54  Label
+: lcd_rect_wait                     00000D60  Label
+: lcd_rect_done                     00000D94  Label
+: lcd_clear                         00000D98  Label
+: draw_char                         00000DC4  Label
+: draw_char_upper                   00000E00  Label
+: draw_char_row                     00000E3C  Label
+: draw_char_col                     00000E44  Label
+: draw_char_next                    00000E68  Label
+: draw_char_done                    00000E84  Label
+: draw_string                       00000EB0  Label
+: draw_string_loop                  00000EEC  Label
+: draw_string_done                  00000F18  Label
+: draw_number                       00000F40  Label
+: draw_number_power                 00000F84  Label
+: draw_number_count                 00000F8C  Label
+: draw_number_digit                 00000F9C  Label
+: draw_number_show                  00000FAC  Label
+: draw_number_next                  00000FD4  Label
+: rand_state                        00001010  Label
+: buttons_prev                      00001014  Label
+: powers_of_ten                     00001018  Label
+: font                              00001034  Label

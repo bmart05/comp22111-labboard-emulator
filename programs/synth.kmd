@@ -1401,6 +1401,7 @@ KMD
 000011D4:             ; M_MAGENTA EQU 212
 000011D4:             ; 
 000011D4:             ; ; ============================================================== memory =====
+000011D4:             ;         ALIGN                      ; the program's strings may end mid-word
 000011D4:             ; 
 000011D4:             ; ; load_byte(a0 = address) -> a0 = the byte stored there (0..255)
 000011D4:             ; ; There is no lbu, so load the whole word and shift the byte we want down.

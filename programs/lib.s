@@ -42,6 +42,7 @@ M_BLUE    EQU 170
 M_MAGENTA EQU 212
 
 ; ============================================================== memory =====
+        ALIGN                      ; the program's strings may end mid-word
 
 ; load_byte(a0 = address) -> a0 = the byte stored there (0..255)
 ; There is no lbu, so load the whole word and shift the byte we want down.

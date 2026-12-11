@@ -29,6 +29,7 @@ Builds are capped at 3 parallel jobs (job pools in `CMakeLists.txt`) to keep mem
 | `--run` | Start running straight away |
 | `--speed HZ` | Emulated clock, default 50000000; `0` = as fast as possible |
 | `--cpi N` | Clock cycles per instruction, default 1 |
+| `--course-isa` | Fault on instructions the COMP22111 core lacks (also `LABBOARD_COURSE_ISA=1`, or the CPU tab checkbox) |
 | `--headless` | No window |
 | `--stdio` | Speak Bennett's protocol on stdin/stdout |
 | `--pty` | Expose a fake serial port at `~/.local/share/labboard/ttyLABBOARD` |
@@ -57,7 +58,7 @@ Bennett's "RISC-V Emulator" target runs `./Utils/linux/riscv/riscvemu`. The scri
 |---|---|
 | LCD touch screen | Click or drag on the LCD |
 | SW1–SW8 (push buttons) | Hold with the mouse, or hold keys 1–8; right-click latches one down |
-| Joysticks | Drag the knob (springs back); right-click the pad to press its button |
+| Joysticks | Drag the knob (springs back); right-click the pad to press its button. Keyboard: arrows + Space = joystick 1, WASD + E = joystick 2 |
 | Sensors (temperature, light, magnet) | Sensors tab |
 | GPIO input pins | Devices tab: click an input pin to drive it high or low |
 | UART | UART tab: output console and an input line |
@@ -94,6 +95,7 @@ Two values are not in the spec and are guesses: the timer rate at 0x4, and the t
 
 - `examples/board_test.s`: uses every peripheral (switches, LEDs, haptic, buzzer, DAC, joystick, touch, GPIO, UART echo, sensors, RTC and debug readouts).
 - `examples/demo.s`: a short LCD, LED matrix and UART demo.
+- [`programs/`](programs/README.md): a DAC synthesizer, snake, pong and 2048, written only with the COMP22111 core's instructions.
 
 Assemble with Bennett's assembler:
 

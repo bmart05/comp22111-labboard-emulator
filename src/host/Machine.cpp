@@ -93,6 +93,19 @@ void Machine::clearRam() {
     board_.ram().clear();
 }
 
+LoadResult Machine::loadProgramFile(const std::string& path) {
+    std::lock_guard lk(board_.mutex());   // the emulation thread is between batches
+    stepBudget_ = 0;
+    cpu_.reset(0);
+    board_.reset(/*clearRam=*/true);      // nothing left over from the last program
+    steps_ = 0;
+    cycles_ = 0;
+    pendingTicks_ = 0;
+    skipBreakpointOnce_ = false;
+    status_ = ProcessorStatus::Reset;
+    return loadProgram(board_, path);
+}
+
 void Machine::resetPeripherals() {
     std::lock_guard lk(board_.mutex());
     board_.reset(false);

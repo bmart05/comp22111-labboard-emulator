@@ -25,7 +25,7 @@ Builds are capped at 3 parallel jobs (job pools in `CMakeLists.txt`) to keep mem
 
 | Option | Meaning |
 |---|---|
-| `prog.kmd` / `prog.bin` | Load a riscasm `.kmd` listing or a raw binary at address 0 |
+| `prog.s` / `prog.kmd` / `prog.bin` | Load a program at address 0: a `.s` is assembled with Bennett's riscasm first (or `$RISCASM`), a `.kmd` listing or a raw binary is loaded as is |
 | `--run` | Start running straight away |
 | `--speed HZ` | Emulated clock, default 50000000; `0` = as fast as possible |
 | `--cpi N` | Clock cycles per instruction, default 1 |
@@ -62,6 +62,7 @@ Bennett's "RISC-V Emulator" target runs `./Utils/linux/riscv/riscvemu`. The scri
 | Sensors (temperature, light, magnet) | Sensors tab |
 | GPIO input pins | Devices tab: click an input pin to drive it high or low |
 | UART | UART tab: output console and an input line |
+| Load a program | **Open...** (Ctrl+O), drag a file onto the window, or pick one from **Bundled programs** (everything in `programs/` and `examples/`). A `.s` is assembled first; the board is reset, RAM cleared, and the program runs. **Reload** (Ctrl+R) does it again after you edit the file; assembler errors appear under the buttons |
 | Run / stop / step | F5 / Shift+F5 / F10, or the CPU tab |
 | Clear RAM | CPU tab (asks first; a reset never clears RAM, like the board) |
 

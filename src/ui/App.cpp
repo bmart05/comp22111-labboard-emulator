@@ -3,6 +3,7 @@
 #include "AudioOut.h"
 #include "core/Board.h"
 #include "host/Machine.h"
+#include "host/ProgramLoader.h"
 #include "periph/DisplayDevices.h"
 #include "periph/SimpleDevices.h"
 #include "periph/SoundAndI2c.h"
@@ -16,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace labboard {
 
@@ -121,6 +123,7 @@ int App::run() {
             ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) done = true;
             if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_)) done = true;
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) requestLoad(e.drop.data);   // drag a program onto the window
         }
         if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) { SDL_Delay(20); continue; }
         if (++frames_ == 1 || frames_ == 120) SDL_Log("labboard: frame %llu (%s video driver)", (unsigned long long)frames_, SDL_GetCurrentVideoDriver());
@@ -405,12 +408,119 @@ void App::drawJoysticks() {
 // ----------------------------------------------------------- control side --
 
 void App::drawControlPanel() {
+    if (machine_) drawProgramBar();
     if (ImGui::BeginTabBar("tabs")) {
         if (machine_ && ImGui::BeginTabItem("CPU")) { drawDebugTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("UART")) { drawUartTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Sensors")) { drawSensorsTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Devices")) { drawDevicesTab(); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
+    }
+}
+
+// ---------------------------------------------------------- loading programs --
+
+#ifndef LABBOARD_SOURCE_DIR
+#define LABBOARD_SOURCE_DIR ""
+#endif
+
+void App::requestLoad(std::string path) {
+    std::lock_guard lk(pendingMutex_);
+    pendingLoad_ = std::move(path);
+}
+
+void App::openFileDialog() {
+    static const SDL_DialogFileFilter kFilters[] = {
+        {"Programs (.s, .kmd, .bin)", "s;kmd;bin"},
+        {"All files", "*"},
+    };
+    std::string start = programPath_.empty() ? std::string(LABBOARD_SOURCE_DIR) + "/programs/"
+                                             : std::filesystem::path(programPath_).parent_path().string() + "/";
+    // The callback may run on another thread: it only queues the path.
+    SDL_ShowOpenFileDialog(
+        [](void* self, const char* const* files, int) {
+            if (files && files[0]) static_cast<App*>(self)->requestLoad(files[0]);
+        },
+        this, window_, kFilters, 2, start.c_str(), false);
+}
+
+void App::loadAndRun(const std::string& path) {
+    namespace fs = std::filesystem;
+    programPath_ = path;
+    loadLog_.clear();
+    std::string image = path;
+    const std::string name = fs::path(path).filename().string();
+    if (fs::path(path).extension() == ".s") {
+        std::string log;
+        if (!assembleSource(path, image, log)) {
+            loadOk_ = false;
+            loadMessage_ = name + ": assembly failed";
+            loadLog_ = log;
+            return;
+        }
+    }
+    machine_->stop();
+    const LoadResult r = machine_->loadProgramFile(image);
+    loadOk_ = r.ok;
+    if (!r.ok) { loadMessage_ = name + ": " + r.error; return; }
+    machine_->run();
+    loadMessage_ = "Running " + name + " (" + std::to_string(r.bytes) + " bytes)";
+}
+
+void App::drawProgramBar() {
+    namespace fs = std::filesystem;
+    if (bundled_.empty() && *LABBOARD_SOURCE_DIR) {   // find the bundled programs once
+        std::error_code ec;
+        for (const char* dir : {"programs", "examples"})
+            for (const auto& e : fs::directory_iterator(fs::path(LABBOARD_SOURCE_DIR) / dir, ec))
+                if (e.path().extension() == ".s" && e.path().filename() != "lib.s" && e.path().filename() != "font.s" &&
+                    e.path().filename() != "synth_tables.s")
+                    bundled_.push_back(e.path().string());
+        std::sort(bundled_.begin(), bundled_.end());
+        if (bundled_.empty()) bundled_.push_back("");   // don't look again
+    }
+    {
+        std::string next;
+        {
+            std::lock_guard lk(pendingMutex_);
+            next.swap(pendingLoad_);
+        }
+        if (!next.empty()) loadAndRun(next);
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool typing = io.WantTextInput;
+    if (ImGui::Button("Open...") || (!typing && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false))) openFileDialog();
+    ImGui::SetItemTooltip("Load a program (.s is assembled with riscasm first), reset the board and run it. Ctrl+O.\n"
+                          "You can also drag a file onto the window.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(programPath_.empty());
+    if (ImGui::Button("Reload") || (!programPath_.empty() && !typing && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)))
+        loadAndRun(programPath_);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Assemble and load the same file again, e.g. after editing it. Ctrl+R.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(170);
+    if (ImGui::BeginCombo("##bundled", "Bundled programs")) {
+        for (const auto& p : bundled_) {
+            if (p.empty()) continue;
+            const fs::path fp(p);
+            const std::string label = fp.parent_path().filename().string() + "/" + fp.filename().string();
+            if (ImGui::Selectable(label.c_str(), p == programPath_)) loadAndRun(p);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (loadMessage_.empty())
+        ImGui::TextDisabled("%s", programPath_.empty() ? "No program loaded" : fs::path(programPath_).filename().string().c_str());
+    else if (loadOk_)
+        ImGui::TextUnformatted(loadMessage_.c_str());
+    else
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", loadMessage_.c_str());
+    if (!loadLog_.empty()) {
+        ImGui::BeginChild("asmlog", ImVec2(0, 90), ImGuiChildFlags_Borders);
+        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.6f, 1.0f), "%s", loadLog_.c_str());
+        ImGui::EndChild();
     }
 }
 

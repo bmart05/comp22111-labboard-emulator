@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct SDL_Window;
 struct SDL_Renderer;
@@ -38,6 +39,10 @@ public:
     void requestClose() { status_.quitRequested = true; }
     // Save a BMP of the window after `afterSeconds` (used for docs and checks).
     void screenshotTo(std::string path, double afterSeconds) { shotPath_ = std::move(path); shotAt_ = afterSeconds; }
+    // The program given on the command line, so Reload knows what to reload.
+    void setProgramPath(std::string path) { programPath_ = std::move(path); }
+    // Queue a file to load and run (any thread: the file dialog calls this).
+    void requestLoad(std::string path);
 
 private:
     void frame();                  // one ImGui frame: all panels
@@ -48,7 +53,10 @@ private:
     void drawIndicators();         // blue LED, haptic motor, buzzer and DAC activity
     void drawSwitches();           // SW1-SW8 (click = toggle, keys 1-8 = hold)
     void drawJoysticks();          // two drag pads -> ADC values, plus their buttons
-    void drawControlPanel();       // right column: tabs below
+    void drawControlPanel();       // right column: program bar + tabs below
+    void drawProgramBar();         // Open / Reload / bundled programs, load status
+    void openFileDialog();         // SDL's native open dialog -> requestLoad
+    void loadAndRun(const std::string& path);   // assemble a .s if needed, load, run
     void drawDebugTab();           // run/step/stop/reset, speed, PC + registers, breakpoints
     void drawUartTab();            // scrollback of UART TX, input line -> UART RX
     void drawSensorsTab();         // temperature / light sliders, magnet, RTC readout, touch orientation
@@ -73,6 +81,13 @@ private:
     bool switchMouse_[8] = {};    // held down with the mouse this frame (momentary, like the real keys)
     float lcdScale_ = 2.0f;
     int speedChoice_ = 1;          // index into the speed combo
+    std::string programPath_;      // last program loaded (.s, .kmd or .bin)
+    std::string loadMessage_;      // shown beside the buttons
+    std::string loadLog_;          // riscasm output when assembling failed
+    bool loadOk_ = true;
+    std::mutex pendingMutex_;
+    std::string pendingLoad_;      // set by requestLoad, handled next frame
+    std::vector<std::string> bundled_;   // programs/*.s and examples/*.s in the source tree
     std::string shotPath_;
     double shotAt_ = 0;
     uint64_t frames_ = 0;

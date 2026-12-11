@@ -65,6 +65,8 @@ if(LABBOARD_GUI)
 
   add_library(labboard_ui STATIC src/ui/App.cpp src/ui/AudioOut.cpp)
   target_link_libraries(labboard_ui PUBLIC labboard_core imgui)
+  # Where the Open dialog starts and the bundled programs list looks.
+  target_compile_definitions(labboard_ui PRIVATE LABBOARD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
   add_executable(labboard src/main.cpp)
   target_link_libraries(labboard PRIVATE labboard_ui)
@@ -75,6 +77,7 @@ if(LABBOARD_GUI)
   # C API as a shared library for other emulators (C, Rust, Python ctypes...)
   add_library(labboard_c SHARED src/capi/labboard_c.cpp src/ui/App.cpp src/ui/AudioOut.cpp)
   target_link_libraries(labboard_c PRIVATE labboard_core imgui)
+  target_compile_definitions(labboard_c PRIVATE LABBOARD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   set_target_properties(labboard_c PROPERTIES POSITION_INDEPENDENT_CODE ON)
   set_target_properties(labboard_core imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_include_directories(labboard_c PUBLIC include)

@@ -6,6 +6,7 @@
 
 #include "BennettProtocol.h"
 #include "cpu/ICpu.h"
+#include "host/ProgramLoader.h"
 
 #include <array>
 #include <atomic>
@@ -42,6 +43,9 @@ public:
     void resetCpu();                    // PC=0, regs cleared, peripherals reset, RAM kept (Bennett reloads it)
     void resetPeripherals();            // peripherals only (Bennett "Reset Periph")
     void clearRam();                    // zero all 64 KiB of RAM (UI button; Bennett never does this)
+    // Stop, reset the CPU and peripherals, clear RAM and load a .kmd / .bin
+    // (the UI's Open / Reload). The caller runs it if it wants to.
+    LoadResult loadProgramFile(const std::string& path);
     ProcessorStatus status() const { return status_.load(); }
     uint64_t stepsSinceReset() const { return steps_.load(); }
 

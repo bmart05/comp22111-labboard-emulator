@@ -40,11 +40,12 @@ struct Options {
     bool courseSubset = false;
     std::string program;
     std::string screenshot;
+    std::string sourcePath;   // the .s a .kmd was assembled from, for Reload
 };
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: labboard [--stdio | --pty] [--headless] [--speed HZ] [--cpi N] [--course-isa] [--run] [program.kmd|.bin]\n");
+                 "usage: labboard [--stdio | --pty] [--headless] [--speed HZ] [--cpi N] [--course-isa] [--run] [program.s|.kmd|.bin]\n");
 }
 
 bool parse(int argc, char** argv, Options& o) {
@@ -147,6 +148,12 @@ int main(int argc, char** argv) {
     machine.setSpeedHz(opt.speedHz);
     machine.setCyclesPerInstruction(opt.cpi);
 
+    if (!opt.program.empty() && opt.program.size() > 2 && opt.program.compare(opt.program.size() - 2, 2, ".s") == 0) {
+        std::string kmd, log;   // assemble a .s first, like the window's Open button
+        if (!assembleSource(opt.program, kmd, log)) { std::fprintf(stderr, "%s", log.c_str()); return 1; }
+        opt.sourcePath = opt.program;
+        opt.program = kmd;
+    }
     if (!opt.program.empty()) {
         LoadResult r = loadProgram(board, opt.program);
         if (!r.ok) { std::fprintf(stderr, "labboard: %s\n", r.error.c_str()); return 1; }
@@ -166,6 +173,7 @@ int main(int argc, char** argv) {
         App app(board, &machine, status);
         if (!app.init("ACS Lab Board emulator")) return 1;
         if (!opt.screenshot.empty()) app.screenshotTo(opt.screenshot, 2.0);
+        if (!opt.program.empty()) app.setProgramPath(opt.sourcePath.empty() ? opt.program : opt.sourcePath);
         rc = app.run();
     }
     machine.shutdown();

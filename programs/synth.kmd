@@ -1,0 +1,2345 @@
+KMD
+00000000:             ; ; synth.s - a one-voice synthesizer for the ACS lab board's audio DAC.
+00000000:             ; ;
+00000000:             ; ; Controls
+00000000:             ; ;   Touch the piano keys (bottom of the LCD) to play, one octave C to C.
+00000000:             ; ;   SW1..SW8 also play C D E F G A B C (keyboard keys 1-8 in the emulator).
+00000000:             ; ;   Touch SIN / SQR / TRI / SAW / ORG to pick the waveform (or press the
+00000000:             ; ;   joystick 1 button to step through them).
+00000000:             ; ;   Touch - / + to change octave; touch HOLD/PLUCK to change the envelope
+00000000:             ; ;   (or press the joystick 2 button).
+00000000:             ; ;   Joystick 1 left/right bends the pitch (up to 2 semitones); pushing it up
+00000000:             ; ;   adds vibrato.
+00000000:             ; ;   The LED matrix scrolls a piano roll of what you play; the blue LEDs show
+00000000:             ; ;   the octave in binary.
+00000000:             ; ;
+00000000:             ; ; How the DAC works: it plays a 32-sample waveform table (12-bit, 2048 = 0)
+00000000:             ; ; over and over. PERIOD (ns) is the time for the whole table, so the note's
+00000000:             ; ; frequency is 1e9 / PERIOD. AMPLITUDE 16/8/4/2/1/0 scales it to 1, 1/2 ...
+00000000:             ; ; 1/32. STATUS 1 plays, 0 stops. One note at a time.
+00000000:             ; ;
+00000000:             ; ; Assemble: riscasm -lk synth.kmd synth.s   (or ./build.sh synth)
+00000000:             ; 
+00000000:             ; FRAME_MS   EQU 10              ; main loop runs 100 times a second
+00000000:             ; KEY_TOP    EQU 200             ; keyboard occupies y 200..319
+00000000:             ; BLACK_BOT  EQU 270             ; black keys end here
+00000000:             ; NO_NOTE    EQU -1
+00000000:             ; SILENT     EQU 6               ; amp_step value meaning "DAC stopped"
+00000000:             ; 
+00000000:             ; ; colours (RGB565)
+00000000:             ; C_BG       EQU 0x10A2
+00000000:             ; C_TITLE    EQU 0xFFE0
+00000000:             ; C_BUTTON   EQU 0x4208
+00000000:             ; C_SELECTED EQU 0xFD20
+00000000:             ; C_TEXT     EQU 0xFFFF
+00000000:             ; C_SCOPE_BG EQU 0x0000
+00000000:             ; C_SCOPE    EQU 0x07E0
+00000000:             ; C_MIDLINE  EQU 0x3186
+00000000:             ; C_WHITEKEY EQU 0xFFFF
+00000000:             ; C_BLACKKEY EQU 0x0000
+00000000:             ; C_PRESSED  EQU 0x867D
+00000000:             ; C_BPRESSED EQU 0x041F
+00000000:             ; C_KEYBED   EQU 0x2104
+00000000:             ; 
+00000000:             ; start:
+00000000: 00010137    ;         li    sp, 0xFFFC
+00000004: FFC10113    ; 
+00000008: 548010EF    ;         call  lcd_init
+0000000C: 00001517    ;         la    a0, help_text
+00000010: E6850513    ; 
+00000014: 484010EF    ;         call  uart_puts
+00000018:             ; 
+00000018:             ;         ; DAC: stopped, full amplitude, sine table loaded
+00000018: 001B02B7    ;         li    t0, DAC
+0000001C: 0002A423    ;         sw    zero, 8[t0]
+00000020: 00000513    ;         li    a0, 0
+00000024: 410000EF    ;         call  load_wave
+00000028:             ; 
+00000028: 00001297    ;         la    t0, roll             ; piano roll starts dark
+0000002C: D1C28293    ; 
+00000030: 04000313    ;         li    t1, 64
+00000034: 0FF00393    ;         li    t2, M_OFF
+00000038:             ; start_roll:
+00000038: 0072A023    ;         sw    t2, 0[t0]
+0000003C: 00428293    ;         addi  t0, t0, 4
+00000040: FFF30313    ;         addi  t1, t1, -1
+00000044: FE031AE3    ;         bne   t1, zero, start_roll
+00000048:             ; 
+00000048: 62C000EF    ;         call  draw_screen
+0000004C: 4DC000EF    ;         call  show_octave_leds
+00000050: 0FF00513    ;         li    a0, M_OFF
+00000054: 48C010EF    ;         call  matrix_fill
+00000058: 4D0010EF    ;         call  matrix_show
+0000005C:             ; 
+0000005C:             ; ; ------------------------------------------------------------ main loop ----
+0000005C:             ; ; Each frame:
+0000005C:             ; ;   note = key under the finger, or else the first SW held, or else none
+0000005C:             ; ;   handle one-shot touches on the controls and the joystick buttons
+0000005C:             ; ;   start / change / release the note, step the envelope, apply bend+vibrato
+0000005C:             ; ;   every 4th frame scroll the piano roll
+0000005C:             ; main_loop:
+0000005C: 00A00513    ;         li    a0, FRAME_MS
+00000060: 2D0010EF    ;         call  frame_start
+00000064: 00001297    ;         la    t0, frame_count
+00000068: B5828293    ; 
+0000006C: 0002A303    ;         lw    t1, 0[t0]
+00000070: 00130313    ;         addi  t1, t1, 1
+00000074: 0062A023    ;         sw    t1, 0[t0]
+00000078:             ; 
+00000078: 314010EF    ;         call  poll_buttons
+0000007C: 00050413    ;         mv    s0, a0               ; s0 = buttons held
+00000080: 00058493    ;         mv    s1, a1               ; s1 = buttons just pressed
+00000084:             ; 
+00000084: FFF00A93    ;         li    s5, NO_NOTE          ; s5 = note to play this frame
+00000088: 384010EF    ;         call  read_touch
+0000008C: 00050913    ;         mv    s2, a0               ; s2 = touching?
+00000090: 04090063    ;         beq   s2, zero, main_no_touch
+00000094: 0C800293    ;         li    t0, KEY_TOP
+00000098: 00564C63    ;         blt   a2, t0, main_control_touch
+0000009C: 00058513    ;         mv    a0, a1               ; touching the keyboard
+000000A0: 00060593    ;         mv    a1, a2
+000000A4: 4AC000EF    ;         call  key_at
+000000A8: 00050A93    ;         mv    s5, a0
+000000AC: 0240006F    ;         j     main_touch_done
+000000B0:             ; main_control_touch:                ; touching the top half: act once per touch
+000000B0: 00001297    ;         la    t0, prev_touch
+000000B4: B0828293    ; 
+000000B8: 0002A283    ;         lw    t0, 0[t0]
+000000BC: 00029A63    ;         bne   t0, zero, main_touch_done
+000000C0: 00058513    ;         mv    a0, a1
+000000C4: 00060593    ;         mv    a1, a2
+000000C8: 514000EF    ;         call  control_touch
+000000CC: 0040006F    ;         j     main_touch_done
+000000D0:             ; main_no_touch:
+000000D0:             ; main_touch_done:
+000000D0: 00001297    ;         la    t0, prev_touch
+000000D4: AE828293    ; 
+000000D8: 0122A023    ;         sw    s2, 0[t0]
+000000DC:             ; 
+000000DC:             ;         ; no key touched: first switch held, SW1 first
+000000DC: FFF00293    ;         li    t0, NO_NOTE
+000000E0: 005A9863    ;         bne   s5, t0, main_have_note
+000000E4: 00040513    ;         mv    a0, s0
+000000E8: 06C000EF    ;         call  switch_note
+000000EC: 00050A93    ;         mv    s5, a0
+000000F0:             ; main_have_note:
+000000F0:             ; 
+000000F0:             ;         ; joystick buttons (once per press)
+000000F0: 1004F293    ;         andi  t0, s1, 0x100
+000000F4: 02028263    ;         beq   t0, zero, main_no_j1
+000000F8: 00001297    ;         la    t0, wave
+000000FC: A9828293    ; 
+00000100: 0002A503    ;         lw    a0, 0[t0]
+00000104: 00150513    ;         addi  a0, a0, 1
+00000108: 00500313    ;         li    t1, 5
+0000010C: 00654463    ;         blt   a0, t1, main_wave_ok
+00000110: 00000513    ;         li    a0, 0
+00000114:             ; main_wave_ok:
+00000114: 35C000EF    ;         call  set_wave
+00000118:             ; main_no_j1:
+00000118: 2004F293    ;         andi  t0, s1, 0x200
+0000011C: 00028463    ;         beq   t0, zero, main_no_j2
+00000120: 37C000EF    ;         call  toggle_envelope
+00000124:             ; main_no_j2:
+00000124:             ; 
+00000124: 000A8513    ;         mv    a0, s5
+00000128: 0A0000EF    ;         call  update_note
+0000012C: 164000EF    ;         call  update_envelope
+00000130: 1F0000EF    ;         call  update_pitch
+00000134:             ; 
+00000134: 00001297    ;         la    t0, frame_count
+00000138: A8828293    ; 
+0000013C: 0002A283    ;         lw    t0, 0[t0]
+00000140: 0032F293    ;         andi  t0, t0, 3
+00000144: 00029463    ;         bne   t0, zero, main_no_roll
+00000148: 131000EF    ;         call  update_roll
+0000014C:             ; main_no_roll:
+0000014C:             ; 
+0000014C: 204010EF    ;         call  frame_wait
+00000150: F0DFF06F    ;         j     main_loop
+00000154:             ; 
+00000154:             ; ; ============================================================ the sound ====
+00000154:             ; 
+00000154:             ; ; switch_note(a0 = buttons held) -> a0 = note for the first SW held, or NO_NOTE
+00000154:             ; ;   for (i = 0; i < 8; i++) if (buttons & (1 << i)) return sw_notes[i]
+00000154:             ; ;   return NO_NOTE
+00000154:             ; switch_note:
+00000154: 00001297    ;         la    t0, sw_notes
+00000158: A8428293    ; 
+0000015C: 00800313    ;         li    t1, 8                ; switches left to check
+00000160:             ; switch_note_loop:
+00000160: 00157393    ;         andi  t2, a0, 1
+00000164: 02039063    ;         bne   t2, zero, switch_note_found
+00000168: 00100393    ;         li    t2, 1
+0000016C: 00755533    ;         srl   a0, a0, t2           ; next switch into bit 0
+00000170: 00428293    ;         addi  t0, t0, 4
+00000174: FFF30313    ;         addi  t1, t1, -1
+00000178: FE0314E3    ;         bne   t1, zero, switch_note_loop
+0000017C: FFF00513    ;         li    a0, NO_NOTE
+00000180: 00008067    ;         ret
+00000184:             ; switch_note_found:
+00000184: 0002A503    ;         lw    a0, 0[t0]
+00000188: 00008067    ;         ret
+0000018C:             ; 
+0000018C:             ; ; note_period(a0 = note 0..12) -> a0 = DAC period in ns for that note in the
+0000018C:             ; ; current octave. Note 12 is the C an octave up.
+0000018C:             ; ;   oct = octave
+0000018C:             ; ;   if (note == 12) { note = 0; oct++ }
+0000018C:             ; ;   return periods[note] >> oct
+0000018C:             ; note_period:
+0000018C: 00001297    ;         la    t0, octave
+00000190: A0828293    ; 
+00000194: 0002A303    ;         lw    t1, 0[t0]
+00000198: 00C00393    ;         li    t2, 12
+0000019C: 00754663    ;         blt   a0, t2, note_period_lookup
+000001A0: 00000513    ;         li    a0, 0
+000001A4: 00130313    ;         addi  t1, t1, 1
+000001A8:             ; note_period_lookup:
+000001A8: 00A50533    ;         add   a0, a0, a0
+000001AC: 00A50533    ;         add   a0, a0, a0           ; note * 4
+000001B0: 00001297    ;         la    t0, periods
+000001B4: FF428293    ; 
+000001B8: 00A282B3    ;         add   t0, t0, a0
+000001BC: 0002A503    ;         lw    a0, 0[t0]
+000001C0: 00655533    ;         srl   a0, a0, t1           ; one octave up halves the period
+000001C4: 00008067    ;         ret
+000001C8:             ; 
+000001C8:             ; ; update_note(a0 = note wanted now, or NO_NOTE)
+000001C8:             ; ;   if (note == cur_note) return
+000001C8:             ; ;   if (cur_note != NO_NOTE) draw_key(cur_note, not pressed)
+000001C8:             ; ;   cur_note = note
+000001C8:             ; ;   if (note == NO_NOTE) { releasing = 1; return }     ; fade out
+000001C8:             ; ;   draw_key(note, pressed)
+000001C8:             ; ;   base_period = note_period(note); DAC.period = base_period
+000001C8:             ; ;   amp_step = 0; DAC.amplitude = 16; releasing = 0; env_timer = 0
+000001C8:             ; ;   DAC.status = 1
+000001C8:             ; update_note:
+000001C8: FF810113    ;         addi  sp, sp, -8
+000001CC: 00112223    ;         sw    ra, 4[sp]
+000001D0: 00812023    ;         sw    s0, 0[sp]
+000001D4: 00050413    ;         mv    s0, a0               ; s0 = new note
+000001D8: 00001297    ;         la    t0, cur_note
+000001DC: 9C428293    ; 
+000001E0: 0002A303    ;         lw    t1, 0[t0]
+000001E4: 08640E63    ;         beq   s0, t1, update_note_done
+000001E8: FFF00393    ;         li    t2, NO_NOTE
+000001EC: 00730863    ;         beq   t1, t2, update_note_set
+000001F0: 00030513    ;         mv    a0, t1               ; un-highlight the old key
+000001F4: 00000593    ;         li    a1, 0
+000001F8: 7B8000EF    ;         call  draw_key
+000001FC:             ; update_note_set:
+000001FC: 00001297    ;         la    t0, cur_note
+00000200: 9A028293    ; 
+00000204: 0082A023    ;         sw    s0, 0[t0]
+00000208: FFF00393    ;         li    t2, NO_NOTE
+0000020C: 00741C63    ;         bne   s0, t2, update_note_on
+00000210: 00001297    ;         la    t0, releasing        ; key let go: let the envelope fade it
+00000214: 99C28293    ; 
+00000218: 00100313    ;         li    t1, 1
+0000021C: 0062A023    ;         sw    t1, 0[t0]
+00000220: 0600006F    ;         j     update_note_done
+00000224:             ; update_note_on:
+00000224: 00040513    ;         mv    a0, s0
+00000228: 00100593    ;         li    a1, 1
+0000022C: 784000EF    ;         call  draw_key
+00000230: 00040513    ;         mv    a0, s0
+00000234: F59FF0EF    ;         call  note_period
+00000238: 00001297    ;         la    t0, base_period
+0000023C: 96C28293    ; 
+00000240: 00A2A023    ;         sw    a0, 0[t0]
+00000244: 001B02B7    ;         li    t0, DAC
+00000248: 00A2A023    ;         sw    a0, 0[t0]            ; period
+0000024C: 01000313    ;         li    t1, 16
+00000250: 0062A223    ;         sw    t1, 4[t0]            ; full amplitude
+00000254: 00100313    ;         li    t1, 1
+00000258: 0062A423    ;         sw    t1, 8[t0]            ; play
+0000025C: 00001297    ;         la    t0, amp_step
+00000260: 94C28293    ; 
+00000264: 0002A023    ;         sw    zero, 0[t0]
+00000268: 00001297    ;         la    t0, releasing
+0000026C: 94428293    ; 
+00000270: 0002A023    ;         sw    zero, 0[t0]
+00000274: 00001297    ;         la    t0, env_timer
+00000278: 93C28293    ; 
+0000027C: 0002A023    ;         sw    zero, 0[t0]
+00000280:             ; update_note_done:
+00000280: 00012403    ;         lw    s0, 0[sp]
+00000284: 00412083    ;         lw    ra, 4[sp]
+00000288: 00810113    ;         addi  sp, sp, 8
+0000028C: 00008067    ;         ret
+00000290:             ; 
+00000290:             ; ; update_envelope(): fade the note out in steps. The DAC only has six
+00000290:             ; ; volumes (16, 8, 4, 2, 1, 0 = full .. 1/32), so step through them.
+00000290:             ; ;   if (amp_step == SILENT) return
+00000290:             ; ;   rate = releasing ? 3 : (envelope == PLUCK ? 12 : 0)     ; frames per step
+00000290:             ; ;   if (rate == 0) return                                   ; HOLD: sustain
+00000290:             ; ;   if (++env_timer < rate) return
+00000290:             ; ;   env_timer = 0; amp_step++
+00000290:             ; ;   if (amp_step == SILENT) DAC.status = 0
+00000290:             ; ;   else DAC.amplitude = amp_values[amp_step]
+00000290:             ; update_envelope:
+00000290: 00001297    ;         la    t0, amp_step
+00000294: 91828293    ; 
+00000298: 0002A303    ;         lw    t1, 0[t0]
+0000029C: 00600393    ;         li    t2, SILENT
+000002A0: 06730E63    ;         beq   t1, t2, update_envelope_done
+000002A4: 00300E13    ;         li    t3, 3                ; release rate
+000002A8: 00001E97    ;         la    t4, releasing
+000002AC: 904E8E93    ; 
+000002B0: 000EAE83    ;         lw    t4, 0[t4]
+000002B4: 000E9C63    ;         bne   t4, zero, update_envelope_tick
+000002B8: 00001E97    ;         la    t4, envelope
+000002BC: 8E0E8E93    ; 
+000002C0: 000EAE83    ;         lw    t4, 0[t4]
+000002C4: 040E8C63    ;         beq   t4, zero, update_envelope_done   ; HOLD and key still down
+000002C8: 00C00E13    ;         li    t3, 12               ; pluck: slower decay while held
+000002CC:             ; update_envelope_tick:
+000002CC: 00001E97    ;         la    t4, env_timer
+000002D0: 8E4E8E93    ; 
+000002D4: 000EAF03    ;         lw    t5, 0[t4]
+000002D8: 001F0F13    ;         addi  t5, t5, 1
+000002DC: 01EEA023    ;         sw    t5, 0[t4]
+000002E0: 03CF4E63    ;         blt   t5, t3, update_envelope_done
+000002E4: 000EA023    ;         sw    zero, 0[t4]
+000002E8: 00130313    ;         addi  t1, t1, 1            ; next volume step
+000002EC: 0062A023    ;         sw    t1, 0[t0]
+000002F0: 001B02B7    ;         li    t0, DAC
+000002F4: 00731663    ;         bne   t1, t2, update_envelope_amp
+000002F8: 0002A423    ;         sw    zero, 8[t0]          ; faded out: stop
+000002FC: 00008067    ;         ret
+00000300:             ; update_envelope_amp:
+00000300: 00630333    ;         add   t1, t1, t1
+00000304: 00630333    ;         add   t1, t1, t1
+00000308: 00001E17    ;         la    t3, amp_values
+0000030C: 8B8E0E13    ; 
+00000310: 006E0E33    ;         add   t3, t3, t1
+00000314: 000E2E03    ;         lw    t3, 0[t3]
+00000318: 01C2A223    ;         sw    t3, 4[t0]
+0000031C:             ; update_envelope_done:
+0000031C: 00008067    ;         ret
+00000320:             ; 
+00000320:             ; ; update_pitch(): pitch bend and vibrato from joystick 1.
+00000320:             ; ; bend = X - centre (-16383..16384, small values ignored) moves up to
+00000320:             ; ; +-2 semitones (12.5%); vibrato is a triangle wave (period 24 frames, about
+00000320:             ; ; 4 Hz) whose depth is how far the stick is pushed up.
+00000320:             ; ;   if (amp_step == SILENT) return
+00000320:             ; ;   bend  = deadzone(JOY.X1 - 0x3FFF)
+00000320:             ; ;   depth = deadzone(0x3FFF - JOY.Y1), or 0 if pushed down
+00000320:             ; ;   lfo   = (lfo + 1) % 24;  tri = lfo < 12 ? lfo - 6 : 18 - lfo     ; -6..6
+00000320:             ; ;   offset = bend + tri * (depth >> 4)
+00000320:             ; ;   period = base_period - ((base_period >> 9) * offset >> 8)
+00000320:             ; ;   DAC.period = period            ; positive offset = shorter period = higher
+00000320:             ; update_pitch:
+00000320: FF810113    ;         addi  sp, sp, -8
+00000324: 00112223    ;         sw    ra, 4[sp]
+00000328: 00812023    ;         sw    s0, 0[sp]
+0000032C: 00001297    ;         la    t0, amp_step
+00000330: 87C28293    ; 
+00000334: 0002A283    ;         lw    t0, 0[t0]
+00000338: 00600313    ;         li    t1, SILENT
+0000033C: 0C628663    ;         beq   t0, t1, update_pitch_done
+00000340: 001C02B7    ;         li    t0, JOYSTICK
+00000344: 0002A303    ;         lw    t1, 0[t0]            ; X1
+00000348: 0042A383    ;         lw    t2, 4[t0]            ; Y1
+0000034C: 00004E37    ;         li    t3, 0x3FFF
+00000350: FFFE0E13    ; 
+00000354: 41C30433    ;         sub   s0, t1, t3           ; s0 = bend
+00000358: 00040513    ;         mv    a0, s0
+0000035C: 0BC000EF    ;         call  deadzone
+00000360: 00050413    ;         mv    s0, a0
+00000364: 001C02B7    ;         li    t0, JOYSTICK
+00000368: 0042A383    ;         lw    t2, 4[t0]
+0000036C: 00004E37    ;         li    t3, 0x3FFF
+00000370: FFFE0E13    ; 
+00000374: 407E0533    ;         sub   a0, t3, t2           ; up = positive
+00000378: 0A0000EF    ;         call  deadzone
+0000037C: 00055463    ;         bge   a0, zero, update_pitch_depth
+00000380: 00000513    ;         li    a0, 0                ; pushed down: no vibrato
+00000384:             ; update_pitch_depth:
+00000384: 00400313    ;         li    t1, 4
+00000388: 406555B3    ;         sra   a1, a0, t1           ; a1 = depth >> 4 (0..1023)
+0000038C: 00001297    ;         la    t0, lfo
+00000390: 82828293    ; 
+00000394: 0002A303    ;         lw    t1, 0[t0]
+00000398: 00130313    ;         addi  t1, t1, 1
+0000039C: 01800393    ;         li    t2, 24
+000003A0: 00734463    ;         blt   t1, t2, update_pitch_lfo
+000003A4: 00000313    ;         li    t1, 0
+000003A8:             ; update_pitch_lfo:
+000003A8: 0062A023    ;         sw    t1, 0[t0]
+000003AC: 00C00393    ;         li    t2, 12
+000003B0: 00734863    ;         blt   t1, t2, update_pitch_rise
+000003B4: 01200393    ;         li    t2, 18
+000003B8: 40638533    ;         sub   a0, t2, t1           ; falling half: 18 - lfo
+000003BC: 0080006F    ;         j     update_pitch_tri
+000003C0:             ; update_pitch_rise:
+000003C0: FFA30513    ;         addi  a0, t1, -6           ; rising half: lfo - 6
+000003C4:             ; update_pitch_tri:
+000003C4: 635000EF    ;         call  mul                  ; a0 = tri * depth
+000003C8: 00A40433    ;         add   s0, s0, a0           ; s0 = offset
+000003CC: 00000297    ;         la    t0, base_period
+000003D0: 7D828293    ; 
+000003D4: 0002A503    ;         lw    a0, 0[t0]
+000003D8: 00900313    ;         li    t1, 9
+000003DC: 00655533    ;         srl   a0, a0, t1           ; base >> 9
+000003E0: 00040593    ;         mv    a1, s0
+000003E4: 615000EF    ;         call  mul
+000003E8: 00800313    ;         li    t1, 8
+000003EC: 40655533    ;         sra   a0, a0, t1           ; change in period
+000003F0: 00000297    ;         la    t0, base_period
+000003F4: 7B428293    ; 
+000003F8: 0002A303    ;         lw    t1, 0[t0]
+000003FC: 40A30333    ;         sub   t1, t1, a0
+00000400: 001B02B7    ;         li    t0, DAC
+00000404: 0062A023    ;         sw    t1, 0[t0]
+00000408:             ; update_pitch_done:
+00000408: 00012403    ;         lw    s0, 0[sp]
+0000040C: 00412083    ;         lw    ra, 4[sp]
+00000410: 00810113    ;         addi  sp, sp, 8
+00000414: 00008067    ;         ret
+00000418:             ; 
+00000418:             ; ; deadzone(a0 = joystick offset from centre) -> a0, or 0 if |a0| < 0x800
+00000418:             ; deadzone:
+00000418: 000012B7    ;         li    t0, 0x800
+0000041C: 80028293    ; 
+00000420: 00555863    ;         bge   a0, t0, deadzone_keep
+00000424: 80000293    ;         li    t0, -0x800
+00000428: 00A2D463    ;         ble   a0, t0, deadzone_keep
+0000042C: 00000513    ;         li    a0, 0
+00000430:             ; deadzone_keep:
+00000430: 00008067    ;         ret
+00000434:             ; 
+00000434:             ; ; load_wave(a0 = waveform 0..4): copy its 32 samples into the DAC's table.
+00000434:             ; ;   src = waves + wave * 128
+00000434:             ; ;   for (i = 0; i < 32; i++) DAC.table[i] = src[i]
+00000434:             ; load_wave:
+00000434: 00700313    ;         li    t1, 7
+00000438: 006512B3    ;         sll   t0, a0, t1           ; wave * 128 bytes
+0000043C: 00001317    ;         la    t1, waves
+00000440: AE830313    ; 
+00000444: 006282B3    ;         add   t0, t0, t1           ; t0 = source
+00000448: 001B0337    ;         li    t1, DAC
+0000044C: 10030313    ;         addi  t1, t1, 0x100        ; t1 = destination
+00000450: 02000393    ;         li    t2, 32
+00000454:             ; load_wave_loop:
+00000454: 0002AE03    ;         lw    t3, 0[t0]
+00000458: 01C32023    ;         sw    t3, 0[t1]
+0000045C: 00428293    ;         addi  t0, t0, 4
+00000460: 00430313    ;         addi  t1, t1, 4
+00000464: FFF38393    ;         addi  t2, t2, -1
+00000468: FE0396E3    ;         bne   t2, zero, load_wave_loop
+0000046C: 00008067    ;         ret
+00000470:             ; 
+00000470:             ; ; set_wave(a0 = waveform): remember it, load it into the DAC, redraw
+00000470:             ; set_wave:
+00000470: FFC10113    ;         addi  sp, sp, -4
+00000474: 00112023    ;         sw    ra, 0[sp]
+00000478: 00000297    ;         la    t0, wave
+0000047C: 71828293    ; 
+00000480: 00A2A023    ;         sw    a0, 0[t0]
+00000484: FB1FF0EF    ;         call  load_wave
+00000488: 23C000EF    ;         call  draw_wave_buttons
+0000048C: 2D8000EF    ;         call  draw_scope
+00000490: 00012083    ;         lw    ra, 0[sp]
+00000494: 00410113    ;         addi  sp, sp, 4
+00000498: 00008067    ;         ret
+0000049C:             ; 
+0000049C:             ; ; toggle_envelope(): HOLD <-> PLUCK
+0000049C:             ; toggle_envelope:
+0000049C: FFC10113    ;         addi  sp, sp, -4
+000004A0: 00112023    ;         sw    ra, 0[sp]
+000004A4: 00000297    ;         la    t0, envelope
+000004A8: 6F428293    ; 
+000004AC: 0002A303    ;         lw    t1, 0[t0]
+000004B0: 00134313    ;         xori  t1, t1, 1
+000004B4: 0062A023    ;         sw    t1, 0[t0]
+000004B8: 390000EF    ;         call  draw_status
+000004BC: 00012083    ;         lw    ra, 0[sp]
+000004C0: 00410113    ;         addi  sp, sp, 4
+000004C4: 00008067    ;         ret
+000004C8:             ; 
+000004C8:             ; ; change_octave(a0 = -1 or +1): octave stays within 0..6 (C1..C7)
+000004C8:             ; ;   octave = clamp(octave + a0, 0, 6)
+000004C8:             ; ;   if a note is playing, retune it
+000004C8:             ; change_octave:
+000004C8: FFC10113    ;         addi  sp, sp, -4
+000004CC: 00112023    ;         sw    ra, 0[sp]
+000004D0: 00000297    ;         la    t0, octave
+000004D4: 6C428293    ; 
+000004D8: 0002A303    ;         lw    t1, 0[t0]
+000004DC: 00A30333    ;         add   t1, t1, a0
+000004E0: 02034E63    ;         blt   t1, zero, change_octave_done
+000004E4: 00600393    ;         li    t2, 6
+000004E8: 0263CA63    ;         bgt   t1, t2, change_octave_done
+000004EC: 0062A023    ;         sw    t1, 0[t0]
+000004F0: 00000297    ;         la    t0, cur_note
+000004F4: 6AC28293    ; 
+000004F8: 0002A503    ;         lw    a0, 0[t0]
+000004FC: FFF00313    ;         li    t1, NO_NOTE
+00000500: 00650A63    ;         beq   a0, t1, change_octave_draw
+00000504: C89FF0EF    ;         call  note_period
+00000508: 00000297    ;         la    t0, base_period
+0000050C: 69C28293    ; 
+00000510: 00A2A023    ;         sw    a0, 0[t0]
+00000514:             ; change_octave_draw:
+00000514: 334000EF    ;         call  draw_status
+00000518: 010000EF    ;         call  show_octave_leds
+0000051C:             ; change_octave_done:
+0000051C: 00012083    ;         lw    ra, 0[sp]
+00000520: 00410113    ;         addi  sp, sp, 4
+00000524: 00008067    ;         ret
+00000528:             ; 
+00000528:             ; ; show_octave_leds(): blue LEDs = octave number (1..7) in binary
+00000528:             ; show_octave_leds:
+00000528: FFC10113    ;         addi  sp, sp, -4
+0000052C: 00112023    ;         sw    ra, 0[sp]
+00000530: 00000297    ;         la    t0, octave
+00000534: 66428293    ; 
+00000538: 0002A503    ;         lw    a0, 0[t0]
+0000053C: 00150513    ;         addi  a0, a0, 1
+00000540: 715000EF    ;         call  set_leds
+00000544: 00012083    ;         lw    ra, 0[sp]
+00000548: 00410113    ;         addi  sp, sp, 4
+0000054C: 00008067    ;         ret
+00000550:             ; 
+00000550:             ; ; ========================================================= touch input =====
+00000550:             ; 
+00000550:             ; ; key_at(a0 = x, a1 = y) -> a0 = note 0..12 under that point of the keyboard
+00000550:             ; ;   if (y < BLACK_BOT)                       ; black keys are only up top
+00000550:             ; ;       for n in black notes: if (key_x[n] <= x < key_x[n] + 18) return n
+00000550:             ; ;   i = 0; while (i < 7 && x >= (i + 1) * 30) i++
+00000550:             ; ;   return white_notes[i]
+00000550:             ; key_at:
+00000550: 10E00293    ;         li    t0, BLACK_BOT
+00000554: 0455D663    ;         bge   a1, t0, key_at_white
+00000558: 00000317    ;         la    t1, black_notes
+0000055C: 6C030313    ; 
+00000560: 00500393    ;         li    t2, 5                ; five black keys
+00000564:             ; key_at_black:
+00000564: 00032E03    ;         lw    t3, 0[t1]            ; t3 = note number
+00000568: 01CE0EB3    ;         add   t4, t3, t3
+0000056C: 01DE8EB3    ;         add   t4, t4, t4
+00000570: 00000F17    ;         la    t5, key_x
+00000574: 6F0F0F13    ; 
+00000578: 01DF0F33    ;         add   t5, t5, t4
+0000057C: 000F2F03    ;         lw    t5, 0[t5]            ; t5 = left edge
+00000580: 01E54A63    ;         blt   a0, t5, key_at_next
+00000584: 012F0F13    ;         addi  t5, t5, 18
+00000588: 01E55663    ;         bge   a0, t5, key_at_next
+0000058C: 000E0513    ;         mv    a0, t3
+00000590: 00008067    ;         ret
+00000594:             ; key_at_next:
+00000594: 00430313    ;         addi  t1, t1, 4
+00000598: FFF38393    ;         addi  t2, t2, -1
+0000059C: FC0394E3    ;         bne   t2, zero, key_at_black
+000005A0:             ; key_at_white:
+000005A0: 00000293    ;         li    t0, 0                ; i
+000005A4: 01E00313    ;         li    t1, 30               ; right edge of key i
+000005A8: 00700393    ;         li    t2, 7
+000005AC:             ; key_at_white_loop:
+000005AC: 0072DA63    ;         bge   t0, t2, key_at_white_found
+000005B0: 00654863    ;         blt   a0, t1, key_at_white_found
+000005B4: 00128293    ;         addi  t0, t0, 1
+000005B8: 01E30313    ;         addi  t1, t1, 30
+000005BC: FF1FF06F    ;         j     key_at_white_loop
+000005C0:             ; key_at_white_found:
+000005C0: 005282B3    ;         add   t0, t0, t0
+000005C4: 005282B3    ;         add   t0, t0, t0
+000005C8: 00000317    ;         la    t1, white_notes
+000005CC: 63030313    ; 
+000005D0: 00530333    ;         add   t1, t1, t0
+000005D4: 00032503    ;         lw    a0, 0[t1]
+000005D8: 00008067    ;         ret
+000005DC:             ; 
+000005DC:             ; ; control_touch(a0 = x, a1 = y): a new touch above the keyboard
+000005DC:             ; ;   wave buttons (y 34..73): set_wave(x / 48)
+000005DC:             ; ;   status row (y 180..199): x < 36 octave down, 100 <= x < 140 octave up,
+000005DC:             ; ;                            x >= 150 toggle the envelope
+000005DC:             ; control_touch:
+000005DC: FFC10113    ;         addi  sp, sp, -4
+000005E0: 00112023    ;         sw    ra, 0[sp]
+000005E4: 02200293    ;         li    t0, 34
+000005E8: 0855C063    ;         blt   a1, t0, control_touch_done
+000005EC: 04A00293    ;         li    t0, 74
+000005F0: 0255DA63    ;         bge   a1, t0, control_touch_status
+000005F4: 00000293    ;         li    t0, 0                ; wave = how many 48s fit in x
+000005F8: 03000313    ;         li    t1, 48
+000005FC:             ; control_touch_wave:
+000005FC: 00654863    ;         blt   a0, t1, control_touch_set_wave
+00000600: 00128293    ;         addi  t0, t0, 1
+00000604: 03030313    ;         addi  t1, t1, 48
+00000608: FF5FF06F    ;         j     control_touch_wave
+0000060C:             ; control_touch_set_wave:
+0000060C: 00400313    ;         li    t1, 4
+00000610: 00535463    ;         ble   t0, t1, control_touch_wave_ok
+00000614: 00030293    ;         mv    t0, t1
+00000618:             ; control_touch_wave_ok:
+00000618: 00028513    ;         mv    a0, t0
+0000061C: E55FF0EF    ;         call  set_wave
+00000620: 0480006F    ;         j     control_touch_done
+00000624:             ; control_touch_status:
+00000624: 0B400293    ;         li    t0, 180
+00000628: 0455C063    ;         blt   a1, t0, control_touch_done
+0000062C: 02400293    ;         li    t0, 36
+00000630: 00555863    ;         bge   a0, t0, control_touch_not_down
+00000634: FFF00513    ;         li    a0, -1
+00000638: E91FF0EF    ;         call  change_octave
+0000063C: 02C0006F    ;         j     control_touch_done
+00000640:             ; control_touch_not_down:
+00000640: 06400293    ;         li    t0, 100
+00000644: 02554263    ;         blt   a0, t0, control_touch_done
+00000648: 08C00293    ;         li    t0, 140
+0000064C: 00555863    ;         bge   a0, t0, control_touch_not_up
+00000650: 00100513    ;         li    a0, 1
+00000654: E75FF0EF    ;         call  change_octave
+00000658: 0100006F    ;         j     control_touch_done
+0000065C:             ; control_touch_not_up:
+0000065C: 09600293    ;         li    t0, 150
+00000660: 00554463    ;         blt   a0, t0, control_touch_done
+00000664: E39FF0EF    ;         call  toggle_envelope
+00000668:             ; control_touch_done:
+00000668: 00012083    ;         lw    ra, 0[sp]
+0000066C: 00410113    ;         addi  sp, sp, 4
+00000670: 00008067    ;         ret
+00000674:             ; 
+00000674:             ; ; ============================================================== drawing ====
+00000674:             ; 
+00000674:             ; ; draw_screen(): everything, from scratch
+00000674:             ; draw_screen:
+00000674: FFC10113    ;         addi  sp, sp, -4
+00000678: 00112023    ;         sw    ra, 0[sp]
+0000067C: 00001537    ;         li    a0, C_BG
+00000680: 0A250513    ; 
+00000684: 759000EF    ;         call  lcd_clear
+00000688: 00000517    ;         la    a0, title_text
+0000068C: 7BC50513    ; 
+00000690: 04300593    ;         li    a1, 67
+00000694: 00800613    ;         li    a2, 8
+00000698: 000106B7    ;         li    a3, C_TITLE
+0000069C: FE068693    ; 
+000006A0: 00300713    ;         li    a4, 3
+000006A4: 050010EF    ;         call  draw_string
+000006A8: 01C000EF    ;         call  draw_wave_buttons
+000006AC: 0B8000EF    ;         call  draw_scope
+000006B0: 198000EF    ;         call  draw_status
+000006B4: 2A8000EF    ;         call  draw_keyboard
+000006B8: 00012083    ;         lw    ra, 0[sp]
+000006BC: 00410113    ;         addi  sp, sp, 4
+000006C0: 00008067    ;         ret
+000006C4:             ; 
+000006C4:             ; ; draw_wave_buttons(): five 46x40 buttons at x = i*48 + 1, the chosen one orange
+000006C4:             ; ;   for (i = 0; i < 5; i++) {
+000006C4:             ; ;       lcd_rect(i*48 + 1, 34, 46, 40, i == wave ? C_SELECTED : C_BUTTON)
+000006C4:             ; ;       draw_string(wave_names + i*4, i*48 + 7, 46, C_TEXT, 3)
+000006C4:             ; ;   }
+000006C4:             ; draw_wave_buttons:
+000006C4: FF010113    ;         addi  sp, sp, -16
+000006C8: 00112623    ;         sw    ra, 12[sp]
+000006CC: 00812423    ;         sw    s0, 8[sp]
+000006D0: 00912223    ;         sw    s1, 4[sp]
+000006D4: 01212023    ;         sw    s2, 0[sp]
+000006D8: 00000413    ;         li    s0, 0                ; s0 = i
+000006DC: 00100493    ;         li    s1, 1                ; s1 = x
+000006E0: 00000917    ;         la    s2, wave_names       ; s2 = name of button i
+000006E4: 77090913    ; 
+000006E8:             ; draw_wave_buttons_loop:
+000006E8: 00000297    ;         la    t0, wave
+000006EC: 4A828293    ; 
+000006F0: 0002A283    ;         lw    t0, 0[t0]
+000006F4: 00004737    ;         li    a4, C_BUTTON
+000006F8: 20870713    ; 
+000006FC: 00829663    ;         bne   t0, s0, draw_wave_buttons_colour
+00000700: 00010737    ;         li    a4, C_SELECTED
+00000704: D2070713    ; 
+00000708:             ; draw_wave_buttons_colour:
+00000708: 00048513    ;         mv    a0, s1
+0000070C: 02200593    ;         li    a1, 34
+00000710: 02E00613    ;         li    a2, 46
+00000714: 02800693    ;         li    a3, 40
+00000718: 681000EF    ;         call  lcd_rect
+0000071C: 00090513    ;         mv    a0, s2
+00000720: 00648593    ;         addi  a1, s1, 6
+00000724: 02E00613    ;         li    a2, 46
+00000728: 000106B7    ;         li    a3, C_TEXT
+0000072C: FFF68693    ; 
+00000730: 00300713    ;         li    a4, 3
+00000734: 7C1000EF    ;         call  draw_string
+00000738: 00140413    ;         addi  s0, s0, 1
+0000073C: 03048493    ;         addi  s1, s1, 48
+00000740: 00490913    ;         addi  s2, s2, 4            ; names are 3 letters + 0 = one word each
+00000744: 00500293    ;         li    t0, 5
+00000748: FA5440E3    ;         blt   s0, t0, draw_wave_buttons_loop
+0000074C: 00012903    ;         lw    s2, 0[sp]
+00000750: 00412483    ;         lw    s1, 4[sp]
+00000754: 00812403    ;         lw    s0, 8[sp]
+00000758: 00C12083    ;         lw    ra, 12[sp]
+0000075C: 01010113    ;         addi  sp, sp, 16
+00000760: 00008067    ;         ret
+00000764:             ; 
+00000764:             ; ; draw_scope(): plot the 32 samples of the current waveform as bars around
+00000764:             ; ; a centre line at y = 128 (2048 = centre; +-2047 -> about +-47 pixels).
+00000764:             ; ;   clear the scope area
+00000764:             ; ;   for (i = 0; i < 32; i++) {
+00000764:             ; ;       d = sample[i] - 2048
+00000764:             ; ;       h = (d >> 6) + (d >> 7)            ; arithmetic shifts: d * 3/128
+00000764:             ; ;       if (h >= 0) lcd_rect(8 + 7i, 128 - h, 6, h + 1, C_SCOPE)
+00000764:             ; ;       else        lcd_rect(8 + 7i, 128, 6, 1 - h, C_SCOPE)
+00000764:             ; ;   }
+00000764:             ; draw_scope:
+00000764: FF010113    ;         addi  sp, sp, -16
+00000768: 00112623    ;         sw    ra, 12[sp]
+0000076C: 00812423    ;         sw    s0, 8[sp]
+00000770: 00912223    ;         sw    s1, 4[sp]
+00000774: 01212023    ;         sw    s2, 0[sp]
+00000778: 00000513    ;         li    a0, 0
+0000077C: 04E00593    ;         li    a1, 78
+00000780: 0F000613    ;         li    a2, 240
+00000784: 06400693    ;         li    a3, 100
+00000788: 00000713    ;         li    a4, C_SCOPE_BG
+0000078C: 60D000EF    ;         call  lcd_rect
+00000790: 00400513    ;         li    a0, 4
+00000794: 08000593    ;         li    a1, 128
+00000798: 0E800613    ;         li    a2, 232
+0000079C: 00100693    ;         li    a3, 1
+000007A0: 00003737    ;         li    a4, C_MIDLINE
+000007A4: 18670713    ; 
+000007A8: 5F1000EF    ;         call  lcd_rect
+000007AC: 00000297    ;         la    t0, wave
+000007B0: 3E428293    ; 
+000007B4: 0002A283    ;         lw    t0, 0[t0]
+000007B8: 00700313    ;         li    t1, 7
+000007BC: 006292B3    ;         sll   t0, t0, t1
+000007C0: 00000417    ;         la    s0, waves
+000007C4: 76440413    ; 
+000007C8: 00540433    ;         add   s0, s0, t0           ; s0 = pointer to the samples
+000007CC: 00800493    ;         li    s1, 8                ; s1 = x
+000007D0: 02000913    ;         li    s2, 32               ; s2 = samples left
+000007D4:             ; draw_scope_loop:
+000007D4: 00042283    ;         lw    t0, 0[s0]
+000007D8: 80028293    ;         addi  t0, t0, -2048        ; d
+000007DC: 00600313    ;         li    t1, 6
+000007E0: 4062D3B3    ;         sra   t2, t0, t1
+000007E4: 00700313    ;         li    t1, 7
+000007E8: 4062DE33    ;         sra   t3, t0, t1
+000007EC: 01C383B3    ;         add   t2, t2, t3           ; h
+000007F0: 00048513    ;         mv    a0, s1
+000007F4: 00600613    ;         li    a2, 6
+000007F8: 7E000713    ;         li    a4, C_SCOPE
+000007FC: 0003CA63    ;         blt   t2, zero, draw_scope_below
+00000800: 08000593    ;         li    a1, 128
+00000804: 407585B3    ;         sub   a1, a1, t2
+00000808: 00138693    ;         addi  a3, t2, 1
+0000080C: 0100006F    ;         j     draw_scope_bar
+00000810:             ; draw_scope_below:
+00000810: 08000593    ;         li    a1, 128
+00000814: 00100693    ;         li    a3, 1
+00000818: 407686B3    ;         sub   a3, a3, t2
+0000081C:             ; draw_scope_bar:
+0000081C: 57D000EF    ;         call  lcd_rect
+00000820: 00440413    ;         addi  s0, s0, 4
+00000824: 00748493    ;         addi  s1, s1, 7
+00000828: FFF90913    ;         addi  s2, s2, -1
+0000082C: FA0914E3    ;         bne   s2, zero, draw_scope_loop
+00000830: 00012903    ;         lw    s2, 0[sp]
+00000834: 00412483    ;         lw    s1, 4[sp]
+00000838: 00812403    ;         lw    s0, 8[sp]
+0000083C: 00C12083    ;         lw    ra, 12[sp]
+00000840: 01010113    ;         addi  sp, sp, 16
+00000844: 00008067    ;         ret
+00000848:             ; 
+00000848:             ; ; draw_status(): [-] OCT n [+]      [HOLD] or [PLUCK]
+00000848:             ; draw_status:
+00000848: FFC10113    ;         addi  sp, sp, -4
+0000084C: 00112023    ;         sw    ra, 0[sp]
+00000850: 00000513    ;         li    a0, 0                ; clear the row
+00000854: 0B400593    ;         li    a1, 180
+00000858: 0F000613    ;         li    a2, 240
+0000085C: 01200693    ;         li    a3, 18
+00000860: 00001737    ;         li    a4, C_BG
+00000864: 0A270713    ; 
+00000868: 531000EF    ;         call  lcd_rect
+0000086C: 00200513    ;         li    a0, 2                ; [-]
+00000870: 02200613    ;         li    a2, 34
+00000874: 00004737    ;         li    a4, C_BUTTON
+00000878: 20870713    ; 
+0000087C: 51D000EF    ;         call  lcd_rect
+00000880: 06600513    ;         li    a0, 102              ; [+]
+00000884: 515000EF    ;         call  lcd_rect
+00000888: 09600513    ;         li    a0, 150              ; envelope button
+0000088C: 05800613    ;         li    a2, 88
+00000890: 509000EF    ;         call  lcd_rect
+00000894: 02D00513    ;         li    a0, 45               ; '-'
+00000898: 00F00593    ;         li    a1, 15
+0000089C: 0B800613    ;         li    a2, 184
+000008A0: 000106B7    ;         li    a3, C_TEXT
+000008A4: FFF68693    ; 
+000008A8: 00200713    ;         li    a4, 2
+000008AC: 55D000EF    ;         call  draw_char
+000008B0: 02B00513    ;         li    a0, 43               ; '+'  (draw_char changes a0-a4, so set them all)
+000008B4: 07300593    ;         li    a1, 115
+000008B8: 0B800613    ;         li    a2, 184
+000008BC: 000106B7    ;         li    a3, C_TEXT
+000008C0: FFF68693    ; 
+000008C4: 00200713    ;         li    a4, 2
+000008C8: 541000EF    ;         call  draw_char
+000008CC: 00000517    ;         la    a0, oct_text
+000008D0: 59850513    ; 
+000008D4: 02C00593    ;         li    a1, 44
+000008D8: 0B800613    ;         li    a2, 184
+000008DC: 000106B7    ;         li    a3, C_TITLE
+000008E0: FE068693    ; 
+000008E4: 00200713    ;         li    a4, 2
+000008E8: 60D000EF    ;         call  draw_string          ; returns x after "OCT "
+000008EC: 00050593    ;         mv    a1, a0
+000008F0: 00000297    ;         la    t0, octave
+000008F4: 2A428293    ; 
+000008F8: 0002A503    ;         lw    a0, 0[t0]
+000008FC: 00150513    ;         addi  a0, a0, 1            ; octave 3 shows as 4: C4 is middle C
+00000900: 0B800613    ;         li    a2, 184
+00000904: 000106B7    ;         li    a3, C_TITLE
+00000908: FE068693    ; 
+0000090C: 00200713    ;         li    a4, 2
+00000910: 675000EF    ;         call  draw_number
+00000914: 00000517    ;         la    a0, hold_text
+00000918: 55550513    ; 
+0000091C: 0B300593    ;         li    a1, 179
+00000920: 00000297    ;         la    t0, envelope
+00000924: 27828293    ; 
+00000928: 0002A283    ;         lw    t0, 0[t0]
+0000092C: 00028863    ;         beq   t0, zero, draw_status_env
+00000930: 00000517    ;         la    a0, pluck_text
+00000934: 53E50513    ; 
+00000938: 0AF00593    ;         li    a1, 175
+0000093C:             ; draw_status_env:
+0000093C: 0B800613    ;         li    a2, 184
+00000940: 000106B7    ;         li    a3, C_TEXT
+00000944: FFF68693    ; 
+00000948: 00200713    ;         li    a4, 2
+0000094C: 5A9000EF    ;         call  draw_string
+00000950: 00012083    ;         lw    ra, 0[sp]
+00000954: 00410113    ;         addi  sp, sp, 4
+00000958: 00008067    ;         ret
+0000095C:             ; 
+0000095C:             ; ; draw_keyboard(): the key bed, then all 13 keys unpressed
+0000095C:             ; ;   for (n = 0; n <= 12; n++) draw_key(n, 0)       ; white keys never cover black
+0000095C:             ; draw_keyboard:
+0000095C: FF810113    ;         addi  sp, sp, -8
+00000960: 00112223    ;         sw    ra, 4[sp]
+00000964: 00812023    ;         sw    s0, 0[sp]
+00000968: 00000513    ;         li    a0, 0
+0000096C: 0C800593    ;         li    a1, KEY_TOP
+00000970: 0F000613    ;         li    a2, 240
+00000974: 07800693    ;         li    a3, 120
+00000978: 00002737    ;         li    a4, C_KEYBED
+0000097C: 10470713    ; 
+00000980: 419000EF    ;         call  lcd_rect
+00000984: 00000413    ;         li    s0, 0
+00000988:             ; draw_keyboard_loop:
+00000988: 00040513    ;         mv    a0, s0
+0000098C: 00000593    ;         li    a1, 0
+00000990: 020000EF    ;         call  draw_key
+00000994: 00140413    ;         addi  s0, s0, 1
+00000998: 00D00293    ;         li    t0, 13
+0000099C: FE5446E3    ;         blt   s0, t0, draw_keyboard_loop
+000009A0: 00012403    ;         lw    s0, 0[sp]
+000009A4: 00412083    ;         lw    ra, 4[sp]
+000009A8: 00810113    ;         addi  sp, sp, 8
+000009AC: 00008067    ;         ret
+000009B0:             ; 
+000009B0:             ; ; draw_key(a0 = note 0..12, a1 = 1 pressed / 0 not)
+000009B0:             ; ; A black key is one rectangle. A white key is drawn as two rectangles, a
+000009B0:             ; ; full-width bottom and a narrower top that fits between its black
+000009B0:             ; ; neighbours, so it never paints over them.
+000009B0:             ; ;   if (key_black[n]) lcd_rect(key_x[n], 200, 18, 70, pressed ? C_BPRESSED : C_BLACKKEY)
+000009B0:             ; ;   else {
+000009B0:             ; ;       colour = pressed ? C_PRESSED : C_WHITEKEY
+000009B0:             ; ;       lcd_rect(key_x[n], 270, 29, 49, colour)
+000009B0:             ; ;       lcd_rect(top_x[n], 200, top_w[n], 70, colour)
+000009B0:             ; ;   }
+000009B0:             ; draw_key:
+000009B0: FF810113    ;         addi  sp, sp, -8
+000009B4: 00112223    ;         sw    ra, 4[sp]
+000009B8: 00812023    ;         sw    s0, 0[sp]
+000009BC: 00A50433    ;         add   s0, a0, a0
+000009C0: 00840433    ;         add   s0, s0, s0           ; s0 = note * 4 (table offset)
+000009C4: 00000297    ;         la    t0, key_black
+000009C8: 26828293    ; 
+000009CC: 008282B3    ;         add   t0, t0, s0
+000009D0: 0002A283    ;         lw    t0, 0[t0]
+000009D4: 02028A63    ;         beq   t0, zero, draw_key_white
+000009D8: 00000713    ;         li    a4, C_BLACKKEY
+000009DC: 00058463    ;         beq   a1, zero, draw_key_black_colour
+000009E0: 41F00713    ;         li    a4, C_BPRESSED
+000009E4:             ; draw_key_black_colour:
+000009E4: 00000297    ;         la    t0, key_x
+000009E8: 27C28293    ; 
+000009EC: 008282B3    ;         add   t0, t0, s0
+000009F0: 0002A503    ;         lw    a0, 0[t0]
+000009F4: 0C800593    ;         li    a1, KEY_TOP
+000009F8: 01200613    ;         li    a2, 18
+000009FC: 04600693    ;         li    a3, 70
+00000A00: 399000EF    ;         call  lcd_rect
+00000A04: 0640006F    ;         j     draw_key_done
+00000A08:             ; draw_key_white:
+00000A08: 00010737    ;         li    a4, C_WHITEKEY
+00000A0C: FFF70713    ; 
+00000A10: 00058663    ;         beq   a1, zero, draw_key_white_colour
+00000A14: 00008737    ;         li    a4, C_PRESSED
+00000A18: 67D70713    ; 
+00000A1C:             ; draw_key_white_colour:
+00000A1C: 00000297    ;         la    t0, key_x
+00000A20: 24428293    ; 
+00000A24: 008282B3    ;         add   t0, t0, s0
+00000A28: 0002A503    ;         lw    a0, 0[t0]
+00000A2C: 10E00593    ;         li    a1, BLACK_BOT
+00000A30: 01D00613    ;         li    a2, 29
+00000A34: 03100693    ;         li    a3, 49
+00000A38: 361000EF    ;         call  lcd_rect             ; bottom part (a4 kept)
+00000A3C: 00000297    ;         la    t0, top_x
+00000A40: 25828293    ; 
+00000A44: 008282B3    ;         add   t0, t0, s0
+00000A48: 0002A503    ;         lw    a0, 0[t0]
+00000A4C: 00000297    ;         la    t0, top_w
+00000A50: 27C28293    ; 
+00000A54: 008282B3    ;         add   t0, t0, s0
+00000A58: 0002A603    ;         lw    a2, 0[t0]
+00000A5C: 0C800593    ;         li    a1, KEY_TOP
+00000A60: 04600693    ;         li    a3, 70
+00000A64: 335000EF    ;         call  lcd_rect             ; top part
+00000A68:             ; draw_key_done:
+00000A68: 00012403    ;         lw    s0, 0[sp]
+00000A6C: 00412083    ;         lw    ra, 4[sp]
+00000A70: 00810113    ;         addi  sp, sp, 8
+00000A74: 00008067    ;         ret
+00000A78:             ; 
+00000A78:             ; ; update_roll(): scroll the LED matrix piano roll one step left and put the
+00000A78:             ; ; sounding note (if any) in the right-hand column, higher notes higher up.
+00000A78:             ; ;   for each row r, for c in 0..6: roll[r][c] = roll[r][c+1]
+00000A78:             ; ;   for each row r: roll[r][7] = M_OFF
+00000A78:             ; ;   if (amp_step != SILENT) roll[note_row[last note]][7] = wave_colours[wave]
+00000A78:             ; ;   copy roll to the matrix and show it
+00000A78:             ; update_roll:
+00000A78: FFC10113    ;         addi  sp, sp, -4
+00000A7C: 00112023    ;         sw    ra, 0[sp]
+00000A80: 00000297    ;         la    t0, roll             ; scroll: every pixel takes its right neighbour
+00000A84: 2C428293    ; 
+00000A88: 03F00313    ;         li    t1, 63               ; 63 moves; pixel 7 of each row gets row+1's
+00000A8C: 0FF00E13    ;         li    t3, M_OFF            ; pixel 0, fixed below
+00000A90:             ; update_roll_shift:
+00000A90: 0042A383    ;         lw    t2, 4[t0]
+00000A94: 0072A023    ;         sw    t2, 0[t0]
+00000A98: 00428293    ;         addi  t0, t0, 4
+00000A9C: FFF30313    ;         addi  t1, t1, -1
+00000AA0: FE0318E3    ;         bne   t1, zero, update_roll_shift
+00000AA4: 00000297    ;         la    t0, roll             ; clear column 7
+00000AA8: 2A028293    ; 
+00000AAC: 01C28293    ;         addi  t0, t0, 28
+00000AB0: 00800313    ;         li    t1, 8
+00000AB4:             ; update_roll_clear:
+00000AB4: 01C2A023    ;         sw    t3, 0[t0]
+00000AB8: 02028293    ;         addi  t0, t0, 32
+00000ABC: FFF30313    ;         addi  t1, t1, -1
+00000AC0: FE031AE3    ;         bne   t1, zero, update_roll_clear
+00000AC4: 00000297    ;         la    t0, amp_step
+00000AC8: 0E428293    ; 
+00000ACC: 0002A283    ;         lw    t0, 0[t0]
+00000AD0: 00600313    ;         li    t1, SILENT
+00000AD4: 06628E63    ;         beq   t0, t1, update_roll_copy
+00000AD8: 00000297    ;         la    t0, last_note
+00000ADC: 0C828293    ; 
+00000AE0: 00000317    ;         la    t1, cur_note
+00000AE4: 0BC30313    ; 
+00000AE8: 00032303    ;         lw    t1, 0[t1]
+00000AEC: FFF00393    ;         li    t2, NO_NOTE
+00000AF0: 00730463    ;         beq   t1, t2, update_roll_last
+00000AF4: 0062A023    ;         sw    t1, 0[t0]            ; remember the note for the release
+00000AF8:             ; update_roll_last:
+00000AF8: 0002A303    ;         lw    t1, 0[t0]
+00000AFC: 00630333    ;         add   t1, t1, t1
+00000B00: 00630333    ;         add   t1, t1, t1
+00000B04: 00000397    ;         la    t2, note_row
+00000B08: 1F838393    ; 
+00000B0C: 006383B3    ;         add   t2, t2, t1
+00000B10: 0003A383    ;         lw    t2, 0[t2]            ; t2 = row 0..7
+00000B14: 00500313    ;         li    t1, 5
+00000B18: 006393B3    ;         sll   t2, t2, t1           ; row * 32 bytes
+00000B1C: 00000317    ;         la    t1, roll
+00000B20: 22830313    ; 
+00000B24: 00730333    ;         add   t1, t1, t2
+00000B28: 00000397    ;         la    t2, wave
+00000B2C: 06838393    ; 
+00000B30: 0003A383    ;         lw    t2, 0[t2]
+00000B34: 007383B3    ;         add   t2, t2, t2
+00000B38: 007383B3    ;         add   t2, t2, t2
+00000B3C: 00000E17    ;         la    t3, wave_colours
+00000B40: 1F4E0E13    ; 
+00000B44: 007E0E33    ;         add   t3, t3, t2
+00000B48: 000E2E03    ;         lw    t3, 0[t3]
+00000B4C: 01C32E23    ;         sw    t3, 28[t1]
+00000B50:             ; update_roll_copy:
+00000B50: 181000EF    ;         call  matrix_wait
+00000B54: 00000317    ;         la    t1, roll
+00000B58: 1F030313    ; 
+00000B5C: 001302B7    ;         li    t0, MATRIX
+00000B60: 10028293    ;         addi  t0, t0, 0x100
+00000B64: 04000393    ;         li    t2, 64
+00000B68:             ; update_roll_copy_loop:
+00000B68: 00032E03    ;         lw    t3, 0[t1]
+00000B6C: 01C2A023    ;         sw    t3, 0[t0]
+00000B70: 00428293    ;         addi  t0, t0, 4
+00000B74: 00430313    ;         addi  t1, t1, 4
+00000B78: FFF38393    ;         addi  t2, t2, -1
+00000B7C: FE0396E3    ;         bne   t2, zero, update_roll_copy_loop
+00000B80: 1A9000EF    ;         call  matrix_show
+00000B84: 00012083    ;         lw    ra, 0[sp]
+00000B88: 00410113    ;         addi  sp, sp, 4
+00000B8C: 00008067    ;         ret
+00000B90:             ; 
+00000B90:             ; ; ================================================================ data =====
+00000B90:             ;         ALIGN
+00000B90: 00000000    ; wave:           DEFW  0            ; 0 sine, 1 square, 2 triangle, 3 saw, 4 organ
+00000B94: 00000003    ; octave:         DEFW  3            ; 0..6; periods >> octave, 3 = middle C
+00000B98: 00000000    ; envelope:       DEFW  0            ; 0 HOLD, 1 PLUCK
+00000B9C: FFFFFFFF    ; cur_note:       DEFW  -1           ; note being held, or NO_NOTE
+00000BA0: 00000000    ; last_note:      DEFW  0            ; last note held (shown while it fades)
+00000BA4: 00000000    ; base_period:    DEFW  0            ; period before bend / vibrato
+00000BA8: 00000006    ; amp_step:       DEFW  6            ; index into amp_values, 6 = SILENT
+00000BAC: 00000000    ; releasing:      DEFW  0
+00000BB0: 00000000    ; env_timer:      DEFW  0
+00000BB4: 00000000    ; lfo:            DEFW  0
+00000BB8: 00000000    ; prev_touch:     DEFW  0
+00000BBC: 00000000    ; frame_count:    DEFW  0
+00000BC0: 00000010    ; amp_values:     DEFW  16, 8, 4, 2, 1, 0
+00000BC4: 00000008    ; 
+00000BC8: 00000004    ; 
+00000BCC: 00000002    ; 
+00000BD0: 00000001    ; 
+00000BD4: 00000000    ; 
+00000BD8: 00000000    ; sw_notes:       DEFW  0, 2, 4, 5, 7, 9, 11, 12      ; SW1..SW8 = C D E F G A B C
+00000BDC: 00000002    ; 
+00000BE0: 00000004    ; 
+00000BE4: 00000005    ; 
+00000BE8: 00000007    ; 
+00000BEC: 00000009    ; 
+00000BF0: 0000000B    ; 
+00000BF4: 0000000C    ; 
+00000BF8: 00000000    ; white_notes:    DEFW  0, 2, 4, 5, 7, 9, 11, 12
+00000BFC: 00000002    ; 
+00000C00: 00000004    ; 
+00000C04: 00000005    ; 
+00000C08: 00000007    ; 
+00000C0C: 00000009    ; 
+00000C10: 0000000B    ; 
+00000C14: 0000000C    ; 
+00000C18: 00000001    ; black_notes:    DEFW  1, 3, 6, 8, 10
+00000C1C: 00000003    ; 
+00000C20: 00000006    ; 
+00000C24: 00000008    ; 
+00000C28: 0000000A    ; 
+00000C2C:             ; ; per note C C# D D# E F F# G G# A A# B C
+00000C2C: 00000000    ; key_black:      DEFW  0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0
+00000C30: 00000001    ; 
+00000C34: 00000000    ; 
+00000C38: 00000001    ; 
+00000C3C: 00000000    ; 
+00000C40: 00000000    ; 
+00000C44: 00000001    ; 
+00000C48: 00000000    ; 
+00000C4C: 00000001    ; 
+00000C50: 00000000    ; 
+00000C54: 00000001    ; 
+00000C58: 00000000    ; 
+00000C5C: 00000000    ; 
+00000C60: 00000000    ; key_x:          DEFW  0, 21, 30, 51, 60, 90, 111, 120, 141, 150, 171, 180, 210
+00000C64: 00000015    ; 
+00000C68: 0000001E    ; 
+00000C6C: 00000033    ; 
+00000C70: 0000003C    ; 
+00000C74: 0000005A    ; 
+00000C78: 0000006F    ; 
+00000C7C: 00000078    ; 
+00000C80: 0000008D    ; 
+00000C84: 00000096    ; 
+00000C88: 000000AB    ; 
+00000C8C: 000000B4    ; 
+00000C90: 000000D2    ; 
+00000C94: 00000000    ; top_x:          DEFW  0, 0, 39, 0, 69, 90, 0, 129, 0, 159, 0, 189, 210
+00000C98: 00000000    ; 
+00000C9C: 00000027    ; 
+00000CA0: 00000000    ; 
+00000CA4: 00000045    ; 
+00000CA8: 0000005A    ; 
+00000CAC: 00000000    ; 
+00000CB0: 00000081    ; 
+00000CB4: 00000000    ; 
+00000CB8: 0000009F    ; 
+00000CBC: 00000000    ; 
+00000CC0: 000000BD    ; 
+00000CC4: 000000D2    ; 
+00000CC8: 00000015    ; top_w:          DEFW  21, 0, 12, 0, 21, 21, 0, 12, 0, 12, 0, 21, 29
+00000CCC: 00000000    ; 
+00000CD0: 0000000C    ; 
+00000CD4: 00000000    ; 
+00000CD8: 00000015    ; 
+00000CDC: 00000015    ; 
+00000CE0: 00000000    ; 
+00000CE4: 0000000C    ; 
+00000CE8: 00000000    ; 
+00000CEC: 0000000C    ; 
+00000CF0: 00000000    ; 
+00000CF4: 00000015    ; 
+00000CF8: 0000001D    ; 
+00000CFC: 00000007    ; note_row:       DEFW  7, 7, 6, 6, 5, 4, 4, 3, 3, 2, 2, 1, 0
+00000D00: 00000007    ; 
+00000D04: 00000006    ; 
+00000D08: 00000006    ; 
+00000D0C: 00000005    ; 
+00000D10: 00000004    ; 
+00000D14: 00000004    ; 
+00000D18: 00000003    ; 
+00000D1C: 00000003    ; 
+00000D20: 00000002    ; 
+00000D24: 00000002    ; 
+00000D28: 00000001    ; 
+00000D2C: 00000000    ; 
+00000D30: 00000055    ; wave_colours:   DEFW  M_GREEN, M_RED, M_CYAN, M_YELLOW, M_MAGENTA
+00000D34: 00000000    ; 
+00000D38: 0000007F    ; 
+00000D3C: 0000002A    ; 
+00000D40: 000000D4    ; 
+00000D44:             ; roll:           DEFS  256          ; 64 words: the piano roll picture
+00000E44: 4C 41 42 20 ; title_text:     DEFB  "LAB SYNTH", 0
+00000E48: 53 59 4E 54 ; 
+00000E4C: 48 00       ; 
+00000E50:             ;                 ALIGN
+00000E50: 53 49 4E 00 ; wave_names:     DEFB  "SIN", 0, "SQR", 0, "TRI", 0, "SAW", 0, "ORG", 0
+00000E54: 53 51 52 00 ; 
+00000E58: 54 52 49 00 ; 
+00000E5C: 53 41 57 00 ; 
+00000E60: 4F 52 47 00 ; 
+00000E64: 4F 43 54 20 ; oct_text:       DEFB  "OCT ", 0
+00000E68: 00          ; 
+00000E69: 48 4F 4C 44 ; hold_text:      DEFB  "HOLD", 0
+00000E6D: 00          ; 
+00000E6E: 50 4C 55 43 ; pluck_text:     DEFB  "PLUCK", 0
+00000E72: 4B 00       ; 
+00000E74: 4C 61 62 20 ; help_text:      DEFB  "Lab synth: touch the keys or hold SW1-8 to play.", 13, 10
+00000E78: 73 79 6E 74 ; 
+00000E7C: 68 3A 20 74 ; 
+00000E80: 6F 75 63 68 ; 
+00000E84: 20 74 68 65 ; 
+00000E88: 20 6B 65 79 ; 
+00000E8C: 73 20 6F 72 ; 
+00000E90: 20 68 6F 6C ; 
+00000E94: 64 20 53 57 ; 
+00000E98: 31 2D 38 20 ; 
+00000E9C: 74 6F 20 70 ; 
+00000EA0: 6C 61 79 2E ; 
+00000EA4: 0D 0A       ; 
+00000EA6: 4A 6F 79 73 ;                 DEFB  "Joystick 1: left/right bends, up adds vibrato. J1 button = waveform,", 1
+00000EAA: 74 69 63 6B ; 3, 10
+00000EAE: 20 31 3A 20 ; 
+00000EB2: 6C 65 66 74 ; 
+00000EB6: 2F 72 69 67 ; 
+00000EBA: 68 74 20 62 ; 
+00000EBE: 65 6E 64 73 ; 
+00000EC2: 2C 20 75 70 ; 
+00000EC6: 20 61 64 64 ; 
+00000ECA: 73 20 76 69 ; 
+00000ECE: 62 72 61 74 ; 
+00000ED2: 6F 2E 20 4A ; 
+00000ED6: 31 20 62 75 ; 
+00000EDA: 74 74 6F 6E ; 
+00000EDE: 20 3D 20 77 ; 
+00000EE2: 61 76 65 66 ; 
+00000EE6: 6F 72 6D 2C ; 
+00000EEA: 0D 0A       ; 
+00000EEC: 4A 32 20 62 ;                 DEFB  "J2 button = HOLD/PLUCK. Touch - / + for the octave.", 13, 10, 0
+00000EF0: 75 74 74 6F ; 
+00000EF4: 6E 20 3D 20 ; 
+00000EF8: 48 4F 4C 44 ; 
+00000EFC: 2F 50 4C 55 ; 
+00000F00: 43 4B 2E 20 ; 
+00000F04: 54 6F 75 63 ; 
+00000F08: 68 20 2D 20 ; 
+00000F0C: 2F 20 2B 20 ; 
+00000F10: 66 6F 72 20 ; 
+00000F14: 74 68 65 20 ; 
+00000F18: 6F 63 74 61 ; 
+00000F1C: 76 65 2E 0D ; 
+00000F20: 0A 00       ; 
+00000F22:             ; 
+00000F22:             ;         INCLUDE synth_tables.s
+00000F22:             ; ; synth_tables.s - data for synth.s (generated by tools/gen_tables.py).
+00000F24:             ;         ALIGN
+00000F24:             ; ; Five 32-sample waveforms, 12-bit unsigned (0..4095, 2048 = silence),
+00000F24:             ; ; one after another, 32 words each: wave N starts at waves + N*128.
+00000F24:             ; waves:
+00000F24:             ; ; sine
+00000F24: 00000800    ;         DEFW  2048, 2447, 2831, 3185, 3495, 3750, 3939, 4056
+00000F28: 0000098F    ; 
+00000F2C: 00000B0F    ; 
+00000F30: 00000C71    ; 
+00000F34: 00000DA7    ; 
+00000F38: 00000EA6    ; 
+00000F3C: 00000F63    ; 
+00000F40: 00000FD8    ; 
+00000F44: 00000FFF    ;         DEFW  4095, 4056, 3939, 3750, 3495, 3185, 2831, 2447
+00000F48: 00000FD8    ; 
+00000F4C: 00000F63    ; 
+00000F50: 00000EA6    ; 
+00000F54: 00000DA7    ; 
+00000F58: 00000C71    ; 
+00000F5C: 00000B0F    ; 
+00000F60: 0000098F    ; 
+00000F64: 00000800    ;         DEFW  2048, 1648, 1264, 910, 600, 345, 156, 39
+00000F68: 00000670    ; 
+00000F6C: 000004F0    ; 
+00000F70: 0000038E    ; 
+00000F74: 00000258    ; 
+00000F78: 00000159    ; 
+00000F7C: 0000009C    ; 
+00000F80: 00000027    ; 
+00000F84: 00000000    ;         DEFW  0, 39, 156, 345, 600, 910, 1264, 1648
+00000F88: 00000027    ; 
+00000F8C: 0000009C    ; 
+00000F90: 00000159    ; 
+00000F94: 00000258    ; 
+00000F98: 0000038E    ; 
+00000F9C: 000004F0    ; 
+00000FA0: 00000670    ; 
+00000FA4:             ; ; square
+00000FA4: 00000FFF    ;         DEFW  4095, 4095, 4095, 4095, 4095, 4095, 4095, 4095
+00000FA8: 00000FFF    ; 
+00000FAC: 00000FFF    ; 
+00000FB0: 00000FFF    ; 
+00000FB4: 00000FFF    ; 
+00000FB8: 00000FFF    ; 
+00000FBC: 00000FFF    ; 
+00000FC0: 00000FFF    ; 
+00000FC4: 00000FFF    ;         DEFW  4095, 4095, 4095, 4095, 4095, 4095, 4095, 4095
+00000FC8: 00000FFF    ; 
+00000FCC: 00000FFF    ; 
+00000FD0: 00000FFF    ; 
+00000FD4: 00000FFF    ; 
+00000FD8: 00000FFF    ; 
+00000FDC: 00000FFF    ; 
+00000FE0: 00000FFF    ; 
+00000FE4: 00000000    ;         DEFW  0, 0, 0, 0, 0, 0, 0, 0
+00000FE8: 00000000    ; 
+00000FEC: 00000000    ; 
+00000FF0: 00000000    ; 
+00000FF4: 00000000    ; 
+00000FF8: 00000000    ; 
+00000FFC: 00000000    ; 
+00001000: 00000000    ; 
+00001004: 00000000    ;         DEFW  0, 0, 0, 0, 0, 0, 0, 0
+00001008: 00000000    ; 
+0000100C: 00000000    ; 
+00001010: 00000000    ; 
+00001014: 00000000    ; 
+00001018: 00000000    ; 
+0000101C: 00000000    ; 
+00001020: 00000000    ; 
+00001024:             ; ; triangle
+00001024: 00000800    ;         DEFW  2048, 2303, 2559, 2815, 3071, 3327, 3583, 3839
+00001028: 000008FF    ; 
+0000102C: 000009FF    ; 
+00001030: 00000AFF    ; 
+00001034: 00000BFF    ; 
+00001038: 00000CFF    ; 
+0000103C: 00000DFF    ; 
+00001040: 00000EFF    ; 
+00001044: 00000FFF    ;         DEFW  4095, 3839, 3583, 3327, 3071, 2815, 2559, 2303
+00001048: 00000EFF    ; 
+0000104C: 00000DFF    ; 
+00001050: 00000CFF    ; 
+00001054: 00000BFF    ; 
+00001058: 00000AFF    ; 
+0000105C: 000009FF    ; 
+00001060: 000008FF    ; 
+00001064: 00000800    ;         DEFW  2048, 1792, 1536, 1280, 1024, 768, 512, 256
+00001068: 00000700    ; 
+0000106C: 00000600    ; 
+00001070: 00000500    ; 
+00001074: 00000400    ; 
+00001078: 00000300    ; 
+0000107C: 00000200    ; 
+00001080: 00000100    ; 
+00001084: 00000000    ;         DEFW  0, 256, 512, 768, 1024, 1280, 1536, 1792
+00001088: 00000100    ; 
+0000108C: 00000200    ; 
+00001090: 00000300    ; 
+00001094: 00000400    ; 
+00001098: 00000500    ; 
+0000109C: 00000600    ; 
+000010A0: 00000700    ; 
+000010A4:             ; ; sawtooth
+000010A4: 00000000    ;         DEFW  0, 128, 256, 384, 512, 640, 768, 896
+000010A8: 00000080    ; 
+000010AC: 00000100    ; 
+000010B0: 00000180    ; 
+000010B4: 00000200    ; 
+000010B8: 00000280    ; 
+000010BC: 00000300    ; 
+000010C0: 00000380    ; 
+000010C4: 00000400    ;         DEFW  1024, 1152, 1280, 1408, 1536, 1664, 1792, 1920
+000010C8: 00000480    ; 
+000010CC: 00000500    ; 
+000010D0: 00000580    ; 
+000010D4: 00000600    ; 
+000010D8: 00000680    ; 
+000010DC: 00000700    ; 
+000010E0: 00000780    ; 
+000010E4: 00000800    ;         DEFW  2048, 2175, 2303, 2431, 2559, 2687, 2815, 2943
+000010E8: 0000087F    ; 
+000010EC: 000008FF    ; 
+000010F0: 0000097F    ; 
+000010F4: 000009FF    ; 
+000010F8: 00000A7F    ; 
+000010FC: 00000AFF    ; 
+00001100: 00000B7F    ; 
+00001104: 00000BFF    ;         DEFW  3071, 3199, 3327, 3455, 3583, 3711, 3839, 3967
+00001108: 00000C7F    ; 
+0000110C: 00000CFF    ; 
+00001110: 00000D7F    ; 
+00001114: 00000DFF    ; 
+00001118: 00000E7F    ; 
+0000111C: 00000EFF    ; 
+00001120: 00000F7F    ; 
+00001124:             ; ; organ
+00001124: 00000800    ;         DEFW  2048, 2991, 3679, 3966, 3868, 3540, 3186, 2959
+00001128: 00000BAF    ; 
+0000112C: 00000E5F    ; 
+00001130: 00000F7E    ; 
+00001134: 00000F1C    ; 
+00001138: 00000DD4    ; 
+0000113C: 00000C72    ; 
+00001140: 00000B8F    ; 
+00001144: 00000B4E    ;         DEFW  2894, 2922, 2925, 2819, 2604, 2351, 2154, 2061
+00001148: 00000B6A    ; 
+0000114C: 00000B6D    ; 
+00001150: 00000B03    ; 
+00001154: 00000A2C    ; 
+00001158: 0000092F    ; 
+0000115C: 0000086A    ; 
+00001160: 0000080D    ; 
+00001164: 00000800    ;         DEFW  2048, 2034, 1941, 1744, 1491, 1276, 1170, 1173
+00001168: 000007F2    ; 
+0000116C: 00000795    ; 
+00001170: 000006D0    ; 
+00001174: 000005D3    ; 
+00001178: 000004FC    ; 
+0000117C: 00000492    ; 
+00001180: 00000495    ; 
+00001184: 000004B1    ;         DEFW  1201, 1136, 909, 555, 227, 129, 416, 1104
+00001188: 00000470    ; 
+0000118C: 0000038D    ; 
+00001190: 0000022B    ; 
+00001194: 000000E3    ; 
+00001198: 00000081    ; 
+0000119C: 000001A0    ; 
+000011A0: 00000450    ; 
+000011A4:             ; ; DAC period (ns per whole waveform) of C1..B1. Octave n is this >> n,
+000011A4:             ; ; so middle C (C4) is note 0 shifted right by 3.
+000011A4:             ; periods:
+000011A4: 01D29583    ;         DEFW   30578051      ; C1 32.70 Hz
+000011A8: 01B8658D    ;         DEFW   28861837      ; C#1 34.65 Hz
+000011AC: 019FADDB    ;         DEFW   27241947      ; D1 36.71 Hz
+000011B0: 0188594E    ;         DEFW   25712974      ; D#1 38.89 Hz
+000011B4: 017253F8    ;         DEFW   24269816      ; E1 41.20 Hz
+000011B8: 015D8B07    ;         DEFW   22907655      ; F1 43.65 Hz
+000011BC: 0149ECBC    ;         DEFW   21621948      ; F#1 46.25 Hz
+000011C0: 01376851    ;         DEFW   20408401      ; G1 49.00 Hz
+000011C4: 0125EDF5    ;         DEFW   19262965      ; G#1 51.91 Hz
+000011C8: 01156EBA    ;         DEFW   18181818      ; A1 55.00 Hz
+000011CC: 0105DC87    ;         DEFW   17161351      ; A#1 58.27 Hz
+000011D0: 00F72A0F    ;         DEFW   16198159      ; B1 61.74 Hz
+000011D4:             ; 
+000011D4:             ;         INCLUDE lib.s
+000011D4:             ; ; lib.s - shared routines for the lab board programs.
+000011D4:             ; ;
+000011D4:             ; ; Each program ends with "INCLUDE lib.s", so this code and data sit after the
+000011D4:             ; ; program's own code. Only instructions the COMP22111 core implements are used:
+000011D4:             ; ; lw/sw (no byte or halfword loads/stores), add/sub/and/or/xor, sll/srl/sra by
+000011D4:             ; ; a REGISTER (no slli/srli/srai), addi/andi/ori/xori, beq/bne/blt/bge, jal/jalr,
+000011D4:             ; ; lui/auipc. No mul/div, so there is a shift-and-add multiply below.
+000011D4:             ; ;
+000011D4:             ; ; Calling convention (the standard RISC-V one):
+000011D4:             ; ;   a0-a7  arguments and return values      (caller-saved: may be changed)
+000011D4:             ; ;   t0-t6  temporaries                       (caller-saved: may be changed)
+000011D4:             ; ;   s0-s11 saved registers                   (callee-saved: a function that
+000011D4:             ; ;          uses one pushes it on the stack first and pops it before ret)
+000011D4:             ; ;   ra     return address; a function that calls another saves ra too
+000011D4:             ; ;   sp     stack pointer, grows down from 0xFFFC, kept word aligned
+000011D4:             ; ; Every routine here is a plain function: call it, it returns with ret.
+000011D4:             ; ; Shifting by a constant N is "li tX, N" then sll/srl/sra by tX; shifting left
+000011D4:             ; ; by 1 is just "add x, x, x".
+000011D4:             ; 
+000011D4:             ; ; ------------------------------------------------------------ addresses ----
+000011D4:             ; TIMER0    EQU 0x100000       ; 0x0 count (write starts a countdown), 0x4 frequency
+000011D4:             ; TIMER1    EQU 0x110000
+000011D4:             ; UART      EQU 0x120000       ; 0x0 TX ready, 0x4 TX data
+000011D4:             ; MATRIX    EQU 0x130000       ; 0x0 status / flush, 0x100 + 4*N pixel N
+000011D4:             ; TOUCH     EQU 0x140000       ; 0x0 status (bit 0 = touching), 0x100 + 4*R register R
+000011D4:             ; HAPTIC    EQU 0x180000       ; 0x0 motor on/off
+000011D4:             ; SWITCHES  EQU 0x190000       ; 0x0 buttons, 0x4 blue LEDs
+000011D4:             ; DAC       EQU 0x1B0000       ; 0x0 period ns, 0x4 amplitude, 0x8 status, 0x100 table
+000011D4:             ; JOYSTICK  EQU 0x1C0000       ; 0x0 X1, 0x4 Y1, 0x8 X2, 0xC Y2 (0..0x7FFF, centre 0x3FFF)
+000011D4:             ; BUZZER    EQU 0x1D0000       ; 0x0 note, 0x4 duration ms, 0x8 control
+000011D4:             ; LCD       EQU 0x200000       ; 240 x 320 portrait, RGB565
+000011D4:             ; 
+000011D4:             ; ; LED matrix colours (anything 0..0xFD is a hue)
+000011D4:             ; M_OFF     EQU 0xFF
+000011D4:             ; M_WHITE   EQU 0xFE
+000011D4:             ; M_RED     EQU 0
+000011D4:             ; M_ORANGE  EQU 20
+000011D4:             ; M_YELLOW  EQU 42
+000011D4:             ; M_GREEN   EQU 85
+000011D4:             ; M_CYAN    EQU 127
+000011D4:             ; M_BLUE    EQU 170
+000011D4:             ; M_MAGENTA EQU 212
+000011D4:             ; 
+000011D4:             ; ; ============================================================== memory =====
+000011D4:             ; 
+000011D4:             ; ; load_byte(a0 = address) -> a0 = the byte stored there (0..255)
+000011D4:             ; ; There is no lbu, so load the whole word and shift the byte we want down.
+000011D4:             ; ;   word  = mem[address & ~3]
+000011D4:             ; ;   shift = (address & 3) * 8          ; little-endian: byte 0 is bits 7..0
+000011D4:             ; ;   return (word >> shift) & 0xFF
+000011D4:             ; load_byte:
+000011D4: FFC57293    ;         andi  t0, a0, -4           ; t0 = address of the word holding the byte
+000011D8: 0002A303    ;         lw    t1, 0[t0]
+000011DC: 00357293    ;         andi  t0, a0, 3            ; t0 = byte number within the word
+000011E0: 005282B3    ;         add   t0, t0, t0           ; *2
+000011E4: 005282B3    ;         add   t0, t0, t0           ; *4
+000011E8: 005282B3    ;         add   t0, t0, t0           ; *8
+000011EC: 00535333    ;         srl   t1, t1, t0
+000011F0: 0FF37513    ;         andi  a0, t1, 0xFF
+000011F4: 00008067    ;         ret
+000011F8:             ; 
+000011F8:             ; ; mul(a0 = a, a1 = b) -> a0 = a * b (low 32 bits, so signed values work too)
+000011F8:             ; ; Long multiplication in binary: for each 1 bit of b, add a shifted copy of a.
+000011F8:             ; ;   result = 0
+000011F8:             ; ;   while (b != 0) {
+000011F8:             ; ;       if (b & 1) result += a
+000011F8:             ; ;       a = a << 1
+000011F8:             ; ;       b = b >>> 1                     ; logical shift, so a negative b ends too
+000011F8:             ; ;   }
+000011F8:             ; ;   return result
+000011F8:             ; mul:
+000011F8: 00000293    ;         li    t0, 0                ; result
+000011FC: 00100393    ;         li    t2, 1                ; shift amount for srl
+00001200:             ; mul_loop:
+00001200: 00058E63    ;         beq   a1, zero, mul_done
+00001204: 0015F313    ;         andi  t1, a1, 1
+00001208: 00030463    ;         beq   t1, zero, mul_skip
+0000120C: 00A282B3    ;         add   t0, t0, a0
+00001210:             ; mul_skip:
+00001210: 00A50533    ;         add   a0, a0, a0           ; a <<= 1
+00001214: 0075D5B3    ;         srl   a1, a1, t2           ; b >>= 1
+00001218: FE9FF06F    ;         j     mul_loop
+0000121C:             ; mul_done:
+0000121C: 00028513    ;         mv    a0, t0
+00001220: 00008067    ;         ret
+00001224:             ; 
+00001224:             ; ; ============================================================== random =====
+00001224:             ; 
+00001224:             ; ; rand() -> a0 = next pseudo-random 32-bit number (xorshift32)
+00001224:             ; ;   x = state
+00001224:             ; ;   x ^= x << 13;  x ^= x >> 17;  x ^= x << 5
+00001224:             ; ;   state = x; return x
+00001224:             ; rand:
+00001224: 00000297    ;         la    t0, rand_state
+00001228: 63028293    ; 
+0000122C: 0002A503    ;         lw    a0, 0[t0]
+00001230: 00D00313    ;         li    t1, 13
+00001234: 006513B3    ;         sll   t2, a0, t1
+00001238: 00754533    ;         xor   a0, a0, t2
+0000123C: 01100313    ;         li    t1, 17
+00001240: 006553B3    ;         srl   t2, a0, t1
+00001244: 00754533    ;         xor   a0, a0, t2
+00001248: 00500313    ;         li    t1, 5
+0000124C: 006513B3    ;         sll   t2, a0, t1
+00001250: 00754533    ;         xor   a0, a0, t2
+00001254: 00A2A023    ;         sw    a0, 0[t0]
+00001258: 00008067    ;         ret
+0000125C:             ; 
+0000125C:             ; ; rand_mix(a0 = value): stir a value (e.g. a frame count at the moment a
+0000125C:             ; ; button was pressed) into the random state, so each game is different.
+0000125C:             ; ;   state ^= value;  if (state == 0) state = 1     ; xorshift must not be 0
+0000125C:             ; rand_mix:
+0000125C: 00000297    ;         la    t0, rand_state
+00001260: 5F828293    ; 
+00001264: 0002A303    ;         lw    t1, 0[t0]
+00001268: 00A34333    ;         xor   t1, t1, a0
+0000126C: 00031463    ;         bne   t1, zero, rand_mix_ok
+00001270: 00100313    ;         li    t1, 1
+00001274:             ; rand_mix_ok:
+00001274: 0062A023    ;         sw    t1, 0[t0]
+00001278: 00008067    ;         ret
+0000127C:             ; 
+0000127C:             ; ; rand_below(a0 = n, n >= 1) -> a0 = random number in 0 .. n-1
+0000127C:             ; ; Take random bits under a mask just big enough for n-1 and retry when the
+0000127C:             ; ; result is too big; with no divide, this avoids "rand % n".
+0000127C:             ; ;   mask = 1;  while (mask < n - 1) mask = mask * 2 + 1
+0000127C:             ; ;   do r = rand() & mask  while (r >= n)
+0000127C:             ; ;   return r
+0000127C:             ; rand_below:
+0000127C: FF410113    ;         addi  sp, sp, -12
+00001280: 00112423    ;         sw    ra, 8[sp]
+00001284: 00812223    ;         sw    s0, 4[sp]
+00001288: 00912023    ;         sw    s1, 0[sp]
+0000128C: 00050413    ;         mv    s0, a0               ; s0 = n
+00001290: FFF50293    ;         addi  t0, a0, -1           ; t0 = n - 1
+00001294: 00100493    ;         li    s1, 1                ; s1 = mask
+00001298:             ; rand_below_mask:
+00001298: 0054D863    ;         bge   s1, t0, rand_below_try
+0000129C: 009484B3    ;         add   s1, s1, s1
+000012A0: 00148493    ;         addi  s1, s1, 1
+000012A4: FF5FF06F    ;         j     rand_below_mask
+000012A8:             ; rand_below_try:
+000012A8: F7DFF0EF    ;         call  rand
+000012AC: 00957533    ;         and   a0, a0, s1
+000012B0: FE855CE3    ;         bge   a0, s0, rand_below_try
+000012B4: 00012483    ;         lw    s1, 0[sp]
+000012B8: 00412403    ;         lw    s0, 4[sp]
+000012BC: 00812083    ;         lw    ra, 8[sp]
+000012C0: 00C10113    ;         addi  sp, sp, 12
+000012C4: 00008067    ;         ret
+000012C8:             ; 
+000012C8:             ; ; ============================================================== timers =====
+000012C8:             ; 
+000012C8:             ; ; ms_to_ticks(a0 = milliseconds) -> a0 = timer ticks for that long
+000012C8:             ; ; The timer's frequency is read from the hardware (0x4). Ticks per ms is
+000012C8:             ; ; freq / 1000; with no divide, use 1/1000 ~= 1/1024 + 1/65536 + 1/131072
+000012C8:             ; ; (0.05% off).
+000012C8:             ; ;   f = TIMER0.frequency
+000012C8:             ; ;   per_ms = (f >> 10) + (f >> 16) + (f >> 17)
+000012C8:             ; ;   return ms * per_ms
+000012C8:             ; ms_to_ticks:
+000012C8: FFC10113    ;         addi  sp, sp, -4
+000012CC: 00112023    ;         sw    ra, 0[sp]
+000012D0: 001002B7    ;         li    t0, TIMER0
+000012D4: 0042A283    ;         lw    t0, 4[t0]            ; t0 = timer frequency in Hz
+000012D8: 00A00313    ;         li    t1, 10
+000012DC: 0062D3B3    ;         srl   t2, t0, t1
+000012E0: 01000313    ;         li    t1, 16
+000012E4: 0062DE33    ;         srl   t3, t0, t1
+000012E8: 01C383B3    ;         add   t2, t2, t3
+000012EC: 01100313    ;         li    t1, 17
+000012F0: 0062DE33    ;         srl   t3, t0, t1
+000012F4: 01C385B3    ;         add   a1, t2, t3           ; a1 = ticks per millisecond
+000012F8: F01FF0EF    ;         call  mul                  ; a0 = ms * per_ms
+000012FC: 00012083    ;         lw    ra, 0[sp]
+00001300: 00410113    ;         addi  sp, sp, 4
+00001304: 00008067    ;         ret
+00001308:             ; 
+00001308:             ; ; delay_ms(a0 = milliseconds): busy-wait using timer 0.
+00001308:             ; ;   TIMER0.count = ms_to_ticks(ms)
+00001308:             ; ;   while (TIMER0.count != 0) {}
+00001308:             ; delay_ms:
+00001308: FFC10113    ;         addi  sp, sp, -4
+0000130C: 00112023    ;         sw    ra, 0[sp]
+00001310: FB9FF0EF    ;         call  ms_to_ticks
+00001314: 001002B7    ;         li    t0, TIMER0
+00001318: 00A2A023    ;         sw    a0, 0[t0]            ; start counting down
+0000131C:             ; delay_ms_wait:
+0000131C: 0002A303    ;         lw    t1, 0[t0]
+00001320: FE031EE3    ;         bne   t1, zero, delay_ms_wait
+00001324: 00012083    ;         lw    ra, 0[sp]
+00001328: 00410113    ;         addi  sp, sp, 4
+0000132C: 00008067    ;         ret
+00001330:             ; 
+00001330:             ; ; frame_start(a0 = milliseconds): start timer 1 counting a frame's length.
+00001330:             ; ; Do the frame's work, then frame_wait. Every frame then takes the same time
+00001330:             ; ; however much work it did (as long as the work fits).
+00001330:             ; frame_start:
+00001330: FFC10113    ;         addi  sp, sp, -4
+00001334: 00112023    ;         sw    ra, 0[sp]
+00001338: F91FF0EF    ;         call  ms_to_ticks
+0000133C: 001102B7    ;         li    t0, TIMER1
+00001340: 00A2A023    ;         sw    a0, 0[t0]
+00001344: 00012083    ;         lw    ra, 0[sp]
+00001348: 00410113    ;         addi  sp, sp, 4
+0000134C: 00008067    ;         ret
+00001350:             ; 
+00001350:             ; ; frame_wait(): wait until timer 1 reaches 0.
+00001350:             ; frame_wait:
+00001350: 001102B7    ;         li    t0, TIMER1
+00001354:             ; frame_wait_loop:
+00001354: 0002A303    ;         lw    t1, 0[t0]
+00001358: FE031EE3    ;         bne   t1, zero, frame_wait_loop
+0000135C: 00008067    ;         ret
+00001360:             ; 
+00001360:             ; ; ============================================================== inputs =====
+00001360:             ; 
+00001360:             ; ; read_buttons() -> a0 = buttons held now, one bit each:
+00001360:             ; ;   bit 0..7 = SW1..SW8, bit 8 = joystick 1 button, bit 9 = joystick 2 button
+00001360:             ; ; The hardware has SW5-8 in bits 3..0 and SW1-4 in bits 7..4, so swap the
+00001360:             ; ; two nibbles.
+00001360:             ; ;   raw = SWITCHES[0]
+00001360:             ; ;   return ((raw >> 4) & 0xF) | ((raw & 0xF) << 4) | (raw & 0x300)
+00001360:             ; read_buttons:
+00001360: 001902B7    ;         li    t0, SWITCHES
+00001364: 0002A283    ;         lw    t0, 0[t0]
+00001368: 00400393    ;         li    t2, 4
+0000136C: 0072D333    ;         srl   t1, t0, t2
+00001370: 00F37313    ;         andi  t1, t1, 0xF          ; SW1-4 -> bits 0..3
+00001374: 00F2F513    ;         andi  a0, t0, 0xF
+00001378: 00751533    ;         sll   a0, a0, t2           ; SW5-8 -> bits 4..7
+0000137C: 00656533    ;         or    a0, a0, t1
+00001380: 3002F293    ;         andi  t0, t0, 0x300        ; joystick buttons stay where they are
+00001384: 00556533    ;         or    a0, a0, t0
+00001388: 00008067    ;         ret
+0000138C:             ; 
+0000138C:             ; ; poll_buttons() -> a0 = buttons held now, a1 = buttons pressed since the
+0000138C:             ; ; last call (were up, now down). Use a1 for "do this once per press".
+0000138C:             ; ;   now = read_buttons()
+0000138C:             ; ;   pressed = now & ~previous
+0000138C:             ; ;   previous = now
+0000138C:             ; poll_buttons:
+0000138C: FFC10113    ;         addi  sp, sp, -4
+00001390: 00112023    ;         sw    ra, 0[sp]
+00001394: FCDFF0EF    ;         call  read_buttons
+00001398: 00000297    ;         la    t0, buttons_prev
+0000139C: 4C028293    ; 
+000013A0: 0002A303    ;         lw    t1, 0[t0]
+000013A4: 00A2A023    ;         sw    a0, 0[t0]
+000013A8: FFF34313    ;         xori  t1, t1, -1           ; ~previous
+000013AC: 006575B3    ;         and   a1, a0, t1
+000013B0: 00012083    ;         lw    ra, 0[sp]
+000013B4: 00410113    ;         addi  sp, sp, 4
+000013B8: 00008067    ;         ret
+000013BC:             ; 
+000013BC:             ; ; joy_dir(a0 = 0 for joystick 1, 1 for joystick 2) -> a0 = x, a1 = y,
+000013BC:             ; ; each -1, 0 or +1 (left/up = -1). Readings are 0..0x7FFF, centre 0x3FFF;
+000013BC:             ; ; the middle half counts as centred.
+000013BC:             ; ;   x = JOYSTICK[stick*8];  y = JOYSTICK[stick*8 + 4]
+000013BC:             ; ;   dir(v) = v < 0x2000 ? -1 : v > 0x6000 ? +1 : 0
+000013BC:             ; joy_dir:
+000013BC: 00A502B3    ;         add   t0, a0, a0
+000013C0: 005282B3    ;         add   t0, t0, t0
+000013C4: 005282B3    ;         add   t0, t0, t0           ; t0 = stick * 8
+000013C8: 001C0337    ;         li    t1, JOYSTICK
+000013CC: 006282B3    ;         add   t0, t0, t1
+000013D0: 0002A303    ;         lw    t1, 0[t0]            ; x reading
+000013D4: 0042A383    ;         lw    t2, 4[t0]            ; y reading
+000013D8: 00002E37    ;         li    t3, 0x2000
+000013DC: 00006EB7    ;         li    t4, 0x6000
+000013E0: 00000513    ;         li    a0, 0
+000013E4: 01C35463    ;         bge   t1, t3, joy_dir_x_hi
+000013E8: FFF00513    ;         li    a0, -1
+000013EC:             ; joy_dir_x_hi:
+000013EC: 006ED463    ;         ble   t1, t4, joy_dir_y
+000013F0: 00100513    ;         li    a0, 1
+000013F4:             ; joy_dir_y:
+000013F4: 00000593    ;         li    a1, 0
+000013F8: 01C3D463    ;         bge   t2, t3, joy_dir_y_hi
+000013FC: FFF00593    ;         li    a1, -1
+00001400:             ; joy_dir_y_hi:
+00001400: 007ED463    ;         ble   t2, t4, joy_dir_done
+00001404: 00100593    ;         li    a1, 1
+00001408:             ; joy_dir_done:
+00001408: 00008067    ;         ret
+0000140C:             ; 
+0000140C:             ; ; read_touch() -> a0 = 1 while the LCD is touched (else 0), a1 = x, a2 = y
+0000140C:             ; ; Coordinates are LCD pixels (x 0..239, y 0..319). The touch controller's
+0000140C:             ; ; registers are 8 bits each: XH holds the top 4 bits of x, XL the low 8.
+0000140C:             ; ;   if (!(TOUCH.status & 1)) return 0
+0000140C:             ; ;   x = (XH & 0xF) << 8 | XL;  y = (YH & 0xF) << 8 | YL
+0000140C:             ; read_touch:
+0000140C: 001402B7    ;         li    t0, TOUCH
+00001410: 0002A503    ;         lw    a0, 0[t0]
+00001414: 00157513    ;         andi  a0, a0, 1
+00001418: 02050C63    ;         beq   a0, zero, read_touch_done
+0000141C: 00800393    ;         li    t2, 8
+00001420: 10C2A303    ;         lw    t1, 0x10C[t0]        ; register 3: P1_XH
+00001424: 00F37313    ;         andi  t1, t1, 0xF
+00001428: 00731333    ;         sll   t1, t1, t2
+0000142C: 1102A583    ;         lw    a1, 0x110[t0]        ; register 4: P1_XL
+00001430: 0FF5F593    ;         andi  a1, a1, 0xFF
+00001434: 0065E5B3    ;         or    a1, a1, t1
+00001438: 1142A303    ;         lw    t1, 0x114[t0]        ; register 5: P1_YH
+0000143C: 00F37313    ;         andi  t1, t1, 0xF
+00001440: 00731333    ;         sll   t1, t1, t2
+00001444: 1182A603    ;         lw    a2, 0x118[t0]        ; register 6: P1_YL
+00001448: 0FF67613    ;         andi  a2, a2, 0xFF
+0000144C: 00666633    ;         or    a2, a2, t1
+00001450:             ; read_touch_done:
+00001450: 00008067    ;         ret
+00001454:             ; 
+00001454:             ; ; ============================================================= outputs =====
+00001454:             ; 
+00001454:             ; ; set_leds(a0): blue LEDs 1-3 = bits 0-2
+00001454:             ; set_leds:
+00001454: 001902B7    ;         li    t0, SWITCHES
+00001458: 00A2A223    ;         sw    a0, 4[t0]
+0000145C: 00008067    ;         ret
+00001460:             ; 
+00001460:             ; ; beep(a0 = note 1..85 (1 = C2, 13 = C3, 34 = A4), a1 = milliseconds)
+00001460:             ; ; Starts the piezo buzzer and returns at once; it stops by itself.
+00001460:             ; beep:
+00001460: 001D02B7    ;         li    t0, BUZZER
+00001464: 00A2A023    ;         sw    a0, 0[t0]
+00001468: 00B2A223    ;         sw    a1, 4[t0]
+0000146C: 00100313    ;         li    t1, 1
+00001470: 0062A423    ;         sw    t1, 8[t0]
+00001474: 00008067    ;         ret
+00001478:             ; 
+00001478:             ; ; buzz(a0 = 1 on, 0 off): the haptic motor
+00001478:             ; buzz:
+00001478: 001802B7    ;         li    t0, HAPTIC
+0000147C: 00A2A023    ;         sw    a0, 0[t0]
+00001480: 00008067    ;         ret
+00001484:             ; 
+00001484:             ; ; uart_putc(a0 = character): wait until the UART can send, then send it.
+00001484:             ; uart_putc:
+00001484: 001202B7    ;         li    t0, UART
+00001488:             ; uart_putc_wait:
+00001488: 0002A303    ;         lw    t1, 0[t0]
+0000148C: FE030EE3    ;         beq   t1, zero, uart_putc_wait
+00001490: 00A2A223    ;         sw    a0, 4[t0]
+00001494: 00008067    ;         ret
+00001498:             ; 
+00001498:             ; ; uart_puts(a0 = address of a zero-terminated string)
+00001498:             ; ;   while ((c = load_byte(p)) != 0) { uart_putc(c); p++ }
+00001498:             ; uart_puts:
+00001498: FF810113    ;         addi  sp, sp, -8
+0000149C: 00112223    ;         sw    ra, 4[sp]
+000014A0: 00812023    ;         sw    s0, 0[sp]
+000014A4: 00050413    ;         mv    s0, a0
+000014A8:             ; uart_puts_loop:
+000014A8: 00040513    ;         mv    a0, s0
+000014AC: D29FF0EF    ;         call  load_byte
+000014B0: 00050863    ;         beq   a0, zero, uart_puts_done
+000014B4: FD1FF0EF    ;         call  uart_putc
+000014B8: 00140413    ;         addi  s0, s0, 1
+000014BC: FEDFF06F    ;         j     uart_puts_loop
+000014C0:             ; uart_puts_done:
+000014C0: 00012403    ;         lw    s0, 0[sp]
+000014C4: 00412083    ;         lw    ra, 4[sp]
+000014C8: 00810113    ;         addi  sp, sp, 8
+000014CC: 00008067    ;         ret
+000014D0:             ; 
+000014D0:             ; ; ========================================================== LED matrix =====
+000014D0:             ; ; The 8x8 matrix has a 64-byte frame buffer (pixel N = row*8 + col, top-left
+000014D0:             ; ; first). Writes collect there; matrix_show sends the frame to the LEDs over
+000014D0:             ; ; I2C, which takes ~1.6 ms; the status register reads 1 until it is done.
+000014D0:             ; 
+000014D0:             ; ; matrix_wait(): wait for a frame send in progress to finish
+000014D0:             ; matrix_wait:
+000014D0: 001302B7    ;         li    t0, MATRIX
+000014D4:             ; matrix_wait_loop:
+000014D4: 0002A303    ;         lw    t1, 0[t0]
+000014D8: FE031EE3    ;         bne   t1, zero, matrix_wait_loop
+000014DC: 00008067    ;         ret
+000014E0:             ; 
+000014E0:             ; ; matrix_fill(a0 = colour): set all 64 pixels
+000014E0:             ; ;   for (i = 0; i < 64; i++) frame[i] = colour
+000014E0:             ; matrix_fill:
+000014E0: 001302B7    ;         li    t0, MATRIX
+000014E4:             ; matrix_fill_wait:
+000014E4: 0002A303    ;         lw    t1, 0[t0]
+000014E8: FE031EE3    ;         bne   t1, zero, matrix_fill_wait
+000014EC: 10028313    ;         addi  t1, t0, 0x100        ; t1 = &frame[0]
+000014F0: 04000393    ;         li    t2, 64
+000014F4:             ; matrix_fill_loop:
+000014F4: 00A32023    ;         sw    a0, 0[t1]
+000014F8: 00430313    ;         addi  t1, t1, 4
+000014FC: FFF38393    ;         addi  t2, t2, -1
+00001500: FE039AE3    ;         bne   t2, zero, matrix_fill_loop
+00001504: 00008067    ;         ret
+00001508:             ; 
+00001508:             ; ; matrix_set(a0 = pixel 0..63, a1 = colour)
+00001508:             ; ;   frame[pixel] = colour            ; each pixel register is a word apart
+00001508:             ; matrix_set:
+00001508: 001302B7    ;         li    t0, MATRIX
+0000150C:             ; matrix_set_wait:
+0000150C: 0002A303    ;         lw    t1, 0[t0]
+00001510: FE031EE3    ;         bne   t1, zero, matrix_set_wait
+00001514: 00A50333    ;         add   t1, a0, a0
+00001518: 00630333    ;         add   t1, t1, t1           ; pixel * 4
+0000151C: 00530333    ;         add   t1, t1, t0
+00001520: 10B32023    ;         sw    a1, 0x100[t1]
+00001524: 00008067    ;         ret
+00001528:             ; 
+00001528:             ; ; matrix_show(): send the frame buffer to the LEDs
+00001528:             ; matrix_show:
+00001528: 001302B7    ;         li    t0, MATRIX
+0000152C:             ; matrix_show_wait:
+0000152C: 0002A303    ;         lw    t1, 0[t0]
+00001530: FE031EE3    ;         bne   t1, zero, matrix_show_wait
+00001534: 00100313    ;         li    t1, 1
+00001538: 0062A023    ;         sw    t1, 0[t0]
+0000153C: 00008067    ;         ret
+00001540:             ; 
+00001540:             ; ; ================================================================= LCD =====
+00001540:             ; ; Colours are RGB565: rrrrrggggggbbbbb.
+00001540:             ; 
+00001540:             ; ; lcd_wait(): wait until the LCD has finished its last command
+00001540:             ; lcd_wait:
+00001540: 002002B7    ;         li    t0, LCD
+00001544:             ; lcd_wait_loop:
+00001544: 0002A303    ;         lw    t1, 0[t0]
+00001548: FE031EE3    ;         bne   t1, zero, lcd_wait_loop
+0000154C: 00008067    ;         ret
+00001550:             ; 
+00001550:             ; ; lcd_init(): reset the LCD, wake it up, select RGB565 and switch it on.
+00001550:             ; ; The controller needs time after reset and after leaving sleep.
+00001550:             ; lcd_init:
+00001550: FFC10113    ;         addi  sp, sp, -4
+00001554: 00112023    ;         sw    ra, 0[sp]
+00001558: 002002B7    ;         li    t0, LCD
+0000155C: 0202A623    ;         sw    zero, 0x2C[t0]       ; software reset
+00001560: 09600513    ;         li    a0, 150
+00001564: DA5FF0EF    ;         call  delay_ms
+00001568: 002002B7    ;         li    t0, LCD
+0000156C: 0002AC23    ;         sw    zero, 0x18[t0]       ; exit sleep
+00001570: 09600513    ;         li    a0, 150
+00001574: D95FF0EF    ;         call  delay_ms
+00001578: FC9FF0EF    ;         call  lcd_wait
+0000157C: 0002AE23    ;         sw    zero, 0x1C[t0]       ; RGB565 colour mode
+00001580: FC1FF0EF    ;         call  lcd_wait
+00001584: 0202A023    ;         sw    zero, 0x20[t0]       ; display on
+00001588: FB9FF0EF    ;         call  lcd_wait
+0000158C: 00012083    ;         lw    ra, 0[sp]
+00001590: 00410113    ;         addi  sp, sp, 4
+00001594: 00008067    ;         ret
+00001598:             ; 
+00001598:             ; ; lcd_rect(a0 = x, a1 = y, a2 = width, a3 = height, a4 = colour)
+00001598:             ; ; Fill a rectangle using the LCD's rectangle engine. Leaves a0-a4 unchanged,
+00001598:             ; ; so callers can draw several rectangles changing only what differs.
+00001598:             ; ;   if (width <= 0 || height <= 0) return
+00001598:             ; ;   wait until idle
+00001598:             ; ;   X1 = x;  X2 = x + width - 1;  Y1 = y;  Y2 = y + height - 1
+00001598:             ; ;   COLOUR = colour;  DRAW = 1
+00001598:             ; lcd_rect:
+00001598: 04C05063    ;         bge   zero, a2, lcd_rect_done
+0000159C: 02D05E63    ;         bge   zero, a3, lcd_rect_done
+000015A0: 002002B7    ;         li    t0, LCD
+000015A4:             ; lcd_rect_wait:
+000015A4: 0002A303    ;         lw    t1, 0[t0]
+000015A8: FE031EE3    ;         bne   t1, zero, lcd_rect_wait
+000015AC: 04A2A223    ;         sw    a0, 0x44[t0]         ; X1
+000015B0: 00C50333    ;         add   t1, a0, a2
+000015B4: FFF30313    ;         addi  t1, t1, -1
+000015B8: 0462A423    ;         sw    t1, 0x48[t0]         ; X2
+000015BC: 04B2A623    ;         sw    a1, 0x4C[t0]         ; Y1
+000015C0: 00D58333    ;         add   t1, a1, a3
+000015C4: FFF30313    ;         addi  t1, t1, -1
+000015C8: 0462A823    ;         sw    t1, 0x50[t0]         ; Y2
+000015CC: 04E2AA23    ;         sw    a4, 0x54[t0]         ; colour
+000015D0: 00100313    ;         li    t1, 1
+000015D4: 0462A023    ;         sw    t1, 0x40[t0]         ; go
+000015D8:             ; lcd_rect_done:
+000015D8: 00008067    ;         ret
+000015DC:             ; 
+000015DC:             ; ; lcd_clear(a0 = colour): fill the whole screen
+000015DC:             ; lcd_clear:
+000015DC: FFC10113    ;         addi  sp, sp, -4
+000015E0: 00112023    ;         sw    ra, 0[sp]
+000015E4: 00050713    ;         mv    a4, a0
+000015E8: 00000513    ;         li    a0, 0
+000015EC: 00000593    ;         li    a1, 0
+000015F0: 0F000613    ;         li    a2, 240
+000015F4: 14000693    ;         li    a3, 320
+000015F8: FA1FF0EF    ;         call  lcd_rect
+000015FC: 00012083    ;         lw    ra, 0[sp]
+00001600: 00410113    ;         addi  sp, sp, 4
+00001604: 00008067    ;         ret
+00001608:             ; 
+00001608:             ; ; ================================================================ text =====
+00001608:             ; ; Characters are 3x5 font pixels; each font pixel is drawn as a scale x scale
+00001608:             ; ; square, so a character is 3*scale wide and 5*scale tall. Text advances
+00001608:             ; ; 4*scale per character (one font pixel of space). Only lit pixels are drawn:
+00001608:             ; ; clear the background first with lcd_rect if you need to.
+00001608:             ; 
+00001608:             ; ; draw_char(a0 = ASCII code, a1 = x, a2 = y, a3 = colour, a4 = scale)
+00001608:             ; ;   if (c is 'a'..'z') c -= 32                  ; font has upper case only
+00001608:             ; ;   if (c < 32 || c > 95) return
+00001608:             ; ;   bits = font[c - 32]
+00001608:             ; ;   for (row = 0; row < 5; row++)
+00001608:             ; ;       for (col = 0; col < 3; col++) {
+00001608:             ; ;           if (bits & 0x4000) lcd_rect(x + col*scale, y + row*scale, scale, scale, colour)
+00001608:             ; ;           bits <<= 1                          ; next pixel into bit 14
+00001608:             ; ;       }
+00001608:             ; draw_char:
+00001608: FDC10113    ;         addi  sp, sp, -36
+0000160C: 02112023    ;         sw    ra, 32[sp]
+00001610: 00812E23    ;         sw    s0, 28[sp]
+00001614: 00912C23    ;         sw    s1, 24[sp]
+00001618: 01212A23    ;         sw    s2, 20[sp]
+0000161C: 01312823    ;         sw    s3, 16[sp]
+00001620: 01412623    ;         sw    s4, 12[sp]
+00001624: 01512423    ;         sw    s5, 8[sp]
+00001628: 01612223    ;         sw    s6, 4[sp]
+0000162C: 01712023    ;         sw    s7, 0[sp]
+00001630: 06100293    ;         li    t0, 97               ; 'a'
+00001634: 00554863    ;         blt   a0, t0, draw_char_upper
+00001638: 07A00293    ;         li    t0, 122              ; 'z'
+0000163C: 00A2C463    ;         bgt   a0, t0, draw_char_upper
+00001640: FE050513    ;         addi  a0, a0, -32
+00001644:             ; draw_char_upper:
+00001644: FE050513    ;         addi  a0, a0, -32          ; index into the font
+00001648: 08054063    ;         blt   a0, zero, draw_char_done
+0000164C: 04000293    ;         li    t0, 64
+00001650: 06555C63    ;         bge   a0, t0, draw_char_done
+00001654: 00A50533    ;         add   a0, a0, a0
+00001658: 00A50533    ;         add   a0, a0, a0           ; index * 4
+0000165C: 00000297    ;         la    t0, font
+00001660: 21C28293    ; 
+00001664: 00A282B3    ;         add   t0, t0, a0
+00001668: 0002A403    ;         lw    s0, 0[t0]            ; s0 = glyph bits
+0000166C: 00058B93    ;         mv    s7, a1               ; s7 = left edge
+00001670: 00060913    ;         mv    s2, a2               ; s2 = y of this row
+00001674: 00068A93    ;         mv    s5, a3               ; s5 = colour
+00001678: 00070B13    ;         mv    s6, a4               ; s6 = scale
+0000167C: 00500A13    ;         li    s4, 5                ; s4 = rows left
+00001680:             ; draw_char_row:
+00001680: 000B8493    ;         mv    s1, s7               ; s1 = x of this pixel
+00001684: 00300993    ;         li    s3, 3                ; s3 = columns left
+00001688:             ; draw_char_col:
+00001688: 000042B7    ;         li    t0, 0x4000
+0000168C: 005472B3    ;         and   t0, s0, t0
+00001690: 00028E63    ;         beq   t0, zero, draw_char_next
+00001694: 00048513    ;         mv    a0, s1
+00001698: 00090593    ;         mv    a1, s2
+0000169C: 000B0613    ;         mv    a2, s6
+000016A0: 000B0693    ;         mv    a3, s6
+000016A4: 000A8713    ;         mv    a4, s5
+000016A8: EF1FF0EF    ;         call  lcd_rect
+000016AC:             ; draw_char_next:
+000016AC: 00840433    ;         add   s0, s0, s0           ; bits <<= 1
+000016B0: 016484B3    ;         add   s1, s1, s6           ; x += scale
+000016B4: FFF98993    ;         addi  s3, s3, -1
+000016B8: FC0998E3    ;         bne   s3, zero, draw_char_col
+000016BC: 01690933    ;         add   s2, s2, s6           ; y += scale
+000016C0: FFFA0A13    ;         addi  s4, s4, -1
+000016C4: FA0A1EE3    ;         bne   s4, zero, draw_char_row
+000016C8:             ; draw_char_done:
+000016C8: 00012B83    ;         lw    s7, 0[sp]
+000016CC: 00412B03    ;         lw    s6, 4[sp]
+000016D0: 00812A83    ;         lw    s5, 8[sp]
+000016D4: 00C12A03    ;         lw    s4, 12[sp]
+000016D8: 01012983    ;         lw    s3, 16[sp]
+000016DC: 01412903    ;         lw    s2, 20[sp]
+000016E0: 01812483    ;         lw    s1, 24[sp]
+000016E4: 01C12403    ;         lw    s0, 28[sp]
+000016E8: 02012083    ;         lw    ra, 32[sp]
+000016EC: 02410113    ;         addi  sp, sp, 36
+000016F0: 00008067    ;         ret
+000016F4:             ; 
+000016F4:             ; ; draw_string(a0 = address of zero-terminated string, a1 = x, a2 = y,
+000016F4:             ; ;             a3 = colour, a4 = scale) -> a0 = x just after the text
+000016F4:             ; ;   while ((c = load_byte(p++)) != 0) { draw_char(c, x, y, colour, scale); x += 4*scale }
+000016F4:             ; draw_string:
+000016F4: FE410113    ;         addi  sp, sp, -28
+000016F8: 00112C23    ;         sw    ra, 24[sp]
+000016FC: 00812A23    ;         sw    s0, 20[sp]
+00001700: 00912823    ;         sw    s1, 16[sp]
+00001704: 01212623    ;         sw    s2, 12[sp]
+00001708: 01312423    ;         sw    s3, 8[sp]
+0000170C: 01412223    ;         sw    s4, 4[sp]
+00001710: 01512023    ;         sw    s5, 0[sp]
+00001714: 00050413    ;         mv    s0, a0               ; s0 = pointer into the string
+00001718: 00058493    ;         mv    s1, a1               ; s1 = x
+0000171C: 00060913    ;         mv    s2, a2               ; s2 = y
+00001720: 00068993    ;         mv    s3, a3               ; s3 = colour
+00001724: 00070A13    ;         mv    s4, a4               ; s4 = scale
+00001728: 00E70AB3    ;         add   s5, a4, a4
+0000172C: 015A8AB3    ;         add   s5, s5, s5           ; s5 = advance = 4 * scale
+00001730:             ; draw_string_loop:
+00001730: 00040513    ;         mv    a0, s0
+00001734: AA1FF0EF    ;         call  load_byte
+00001738: 02050263    ;         beq   a0, zero, draw_string_done
+0000173C: 00048593    ;         mv    a1, s1
+00001740: 00090613    ;         mv    a2, s2
+00001744: 00098693    ;         mv    a3, s3
+00001748: 000A0713    ;         mv    a4, s4
+0000174C: EBDFF0EF    ;         call  draw_char
+00001750: 00140413    ;         addi  s0, s0, 1
+00001754: 015484B3    ;         add   s1, s1, s5
+00001758: FD9FF06F    ;         j     draw_string_loop
+0000175C:             ; draw_string_done:
+0000175C: 00048513    ;         mv    a0, s1
+00001760: 00012A83    ;         lw    s5, 0[sp]
+00001764: 00412A03    ;         lw    s4, 4[sp]
+00001768: 00812983    ;         lw    s3, 8[sp]
+0000176C: 00C12903    ;         lw    s2, 12[sp]
+00001770: 01012483    ;         lw    s1, 16[sp]
+00001774: 01412403    ;         lw    s0, 20[sp]
+00001778: 01812083    ;         lw    ra, 24[sp]
+0000177C: 01C10113    ;         addi  sp, sp, 28
+00001780: 00008067    ;         ret
+00001784:             ; 
+00001784:             ; ; draw_number(a0 = value 0..9999999, a1 = x, a2 = y, a3 = colour, a4 = scale)
+00001784:             ; ;   -> a0 = x just after the number
+00001784:             ; ; Decimal without divide: count how many times each power of ten fits.
+00001784:             ; ;   started = false
+00001784:             ; ;   for p in [1000000, 100000, 10000, 1000, 100, 10, 1]:
+00001784:             ; ;       digit = 0;  while (value >= p) { value -= p; digit++ }
+00001784:             ; ;       if (digit != 0 || started || p == 1) {
+00001784:             ; ;           draw_char('0' + digit, x, y, colour, scale);  x += 4*scale;  started = true
+00001784:             ; ;       }
+00001784:             ; draw_number:
+00001784: FE010113    ;         addi  sp, sp, -32
+00001788: 00112E23    ;         sw    ra, 28[sp]
+0000178C: 00812C23    ;         sw    s0, 24[sp]
+00001790: 00912A23    ;         sw    s1, 20[sp]
+00001794: 01212823    ;         sw    s2, 16[sp]
+00001798: 01312623    ;         sw    s3, 12[sp]
+0000179C: 01412423    ;         sw    s4, 8[sp]
+000017A0: 01512223    ;         sw    s5, 4[sp]
+000017A4: 01612023    ;         sw    s6, 0[sp]
+000017A8: 00050413    ;         mv    s0, a0               ; s0 = value still to print
+000017AC: 00058493    ;         mv    s1, a1               ; s1 = x
+000017B0: 00060913    ;         mv    s2, a2
+000017B4: 00068993    ;         mv    s3, a3
+000017B8: 00070A13    ;         mv    s4, a4
+000017BC: 00000A97    ;         la    s5, powers_of_ten    ; s5 = pointer to the current power
+000017C0: 0A0A8A93    ; 
+000017C4: 00000B13    ;         li    s6, 0                ; s6 = started
+000017C8:             ; draw_number_power:
+000017C8: 000AA283    ;         lw    t0, 0[s5]            ; t0 = p
+000017CC: 00000313    ;         li    t1, 0                ; t1 = digit
+000017D0:             ; draw_number_count:
+000017D0: 00544863    ;         blt   s0, t0, draw_number_digit
+000017D4: 40540433    ;         sub   s0, s0, t0
+000017D8: 00130313    ;         addi  t1, t1, 1
+000017DC: FF5FF06F    ;         j     draw_number_count
+000017E0:             ; draw_number_digit:
+000017E0: 00031863    ;         bne   t1, zero, draw_number_show
+000017E4: 000B1663    ;         bne   s6, zero, draw_number_show
+000017E8: 00100393    ;         li    t2, 1
+000017EC: 02729663    ;         bne   t0, t2, draw_number_next ; leading zero: skip (but always show the last digit)
+000017F0:             ; draw_number_show:
+000017F0: 00100B13    ;         li    s6, 1
+000017F4: 03030513    ;         addi  a0, t1, 48           ; '0' + digit
+000017F8: 00048593    ;         mv    a1, s1
+000017FC: 00090613    ;         mv    a2, s2
+00001800: 00098693    ;         mv    a3, s3
+00001804: 000A0713    ;         mv    a4, s4
+00001808: E01FF0EF    ;         call  draw_char
+0000180C: 014A02B3    ;         add   t0, s4, s4
+00001810: 005282B3    ;         add   t0, t0, t0
+00001814: 005484B3    ;         add   s1, s1, t0           ; x += 4 * scale
+00001818:             ; draw_number_next:
+00001818: 000AA283    ;         lw    t0, 0[s5]
+0000181C: 004A8A93    ;         addi  s5, s5, 4
+00001820: 00100393    ;         li    t2, 1
+00001824: FA7292E3    ;         bne   t0, t2, draw_number_power   ; stop after p == 1
+00001828: 00048513    ;         mv    a0, s1
+0000182C: 00012B03    ;         lw    s6, 0[sp]
+00001830: 00412A83    ;         lw    s5, 4[sp]
+00001834: 00812A03    ;         lw    s4, 8[sp]
+00001838: 00C12983    ;         lw    s3, 12[sp]
+0000183C: 01012903    ;         lw    s2, 16[sp]
+00001840: 01412483    ;         lw    s1, 20[sp]
+00001844: 01812403    ;         lw    s0, 24[sp]
+00001848: 01C12083    ;         lw    ra, 28[sp]
+0000184C: 02010113    ;         addi  sp, sp, 32
+00001850: 00008067    ;         ret
+00001854:             ; 
+00001854:             ; ; ================================================================ data =====
+00001854:             ;         ALIGN
+00001854: 2545F491    ; rand_state:     DEFW  0x2545F491
+00001858: 00000000    ; buttons_prev:   DEFW  0
+0000185C: 000F4240    ; powers_of_ten:  DEFW  1000000, 100000, 10000, 1000, 100, 10, 1
+00001860: 000186A0    ; 
+00001864: 00002710    ; 
+00001868: 000003E8    ; 
+0000186C: 00000064    ; 
+00001870: 0000000A    ; 
+00001874: 00000001    ; 
+00001878:             ; 
+00001878:             ;         INCLUDE font.s
+00001878:             ; ; font.s - 3x5 pixel font for draw_char (generated by tools/gen_tables.py).
+00001878:             ; ; One word per character, codes 32 (space) to 95 ('_'). 15 bits: bit 14 is
+00001878:             ; ; the top-left pixel, then left to right, top to bottom; bit 0 bottom-right.
+00001878:             ;         ALIGN
+00001878:             ; font:
+00001878: 00000000    ;         DEFW  0x0000            ; ' '
+0000187C: 00002482    ;         DEFW  0x2482            ; '!'
+00001880: 00000000    ;         DEFW  0x0000            ; '"'
+00001884: 00005F7D    ;         DEFW  0x5F7D            ; '#'
+00001888: 00000000    ;         DEFW  0x0000            ; '$'
+0000188C: 00000000    ;         DEFW  0x0000            ; '%'
+00001890: 00000000    ;         DEFW  0x0000            ; '&'
+00001894: 00002400    ;         DEFW  0x2400            ; '''
+00001898: 00002922    ;         DEFW  0x2922            ; '('
+0000189C: 0000224A    ;         DEFW  0x224A            ; ')'
+000018A0: 00000AA8    ;         DEFW  0x0AA8            ; '*'
+000018A4: 000005D0    ;         DEFW  0x05D0            ; '+'
+000018A8: 00000014    ;         DEFW  0x0014            ; ','
+000018AC: 000001C0    ;         DEFW  0x01C0            ; '-'
+000018B0: 00000002    ;         DEFW  0x0002            ; '.'
+000018B4: 000012A4    ;         DEFW  0x12A4            ; '/'
+000018B8: 00007B6F    ;         DEFW  0x7B6F            ; '0'
+000018BC: 00002C97    ;         DEFW  0x2C97            ; '1'
+000018C0: 000073E7    ;         DEFW  0x73E7            ; '2'
+000018C4: 000072CF    ;         DEFW  0x72CF            ; '3'
+000018C8: 00005BC9    ;         DEFW  0x5BC9            ; '4'
+000018CC: 000079CF    ;         DEFW  0x79CF            ; '5'
+000018D0: 000079EF    ;         DEFW  0x79EF            ; '6'
+000018D4: 00007292    ;         DEFW  0x7292            ; '7'
+000018D8: 00007BEF    ;         DEFW  0x7BEF            ; '8'
+000018DC: 00007BCF    ;         DEFW  0x7BCF            ; '9'
+000018E0: 00000410    ;         DEFW  0x0410            ; ':'
+000018E4: 00000000    ;         DEFW  0x0000            ; semicolon
+000018E8: 00001511    ;         DEFW  0x1511            ; '<'
+000018EC: 00000E38    ;         DEFW  0x0E38            ; '='
+000018F0: 00004454    ;         DEFW  0x4454            ; '>'
+000018F4: 000072C2    ;         DEFW  0x72C2            ; '?'
+000018F8: 00000000    ;         DEFW  0x0000            ; '@'
+000018FC: 00002BED    ;         DEFW  0x2BED            ; 'A'
+00001900: 00006BAE    ;         DEFW  0x6BAE            ; 'B'
+00001904: 00003923    ;         DEFW  0x3923            ; 'C'
+00001908: 00006B6E    ;         DEFW  0x6B6E            ; 'D'
+0000190C: 000079A7    ;         DEFW  0x79A7            ; 'E'
+00001910: 000079A4    ;         DEFW  0x79A4            ; 'F'
+00001914: 0000396B    ;         DEFW  0x396B            ; 'G'
+00001918: 00005BED    ;         DEFW  0x5BED            ; 'H'
+0000191C: 00007497    ;         DEFW  0x7497            ; 'I'
+00001920: 0000126A    ;         DEFW  0x126A            ; 'J'
+00001924: 00005BAD    ;         DEFW  0x5BAD            ; 'K'
+00001928: 00004927    ;         DEFW  0x4927            ; 'L'
+0000192C: 00005FED    ;         DEFW  0x5FED            ; 'M'
+00001930: 00007B6D    ;         DEFW  0x7B6D            ; 'N'
+00001934: 00002B6A    ;         DEFW  0x2B6A            ; 'O'
+00001938: 00006BA4    ;         DEFW  0x6BA4            ; 'P'
+0000193C: 00002B73    ;         DEFW  0x2B73            ; 'Q'
+00001940: 00006BAD    ;         DEFW  0x6BAD            ; 'R'
+00001944: 0000388E    ;         DEFW  0x388E            ; 'S'
+00001948: 00007492    ;         DEFW  0x7492            ; 'T'
+0000194C: 00005B6F    ;         DEFW  0x5B6F            ; 'U'
+00001950: 00005B6A    ;         DEFW  0x5B6A            ; 'V'
+00001954: 00005BFD    ;         DEFW  0x5BFD            ; 'W'
+00001958: 00005AAD    ;         DEFW  0x5AAD            ; 'X'
+0000195C: 00005A92    ;         DEFW  0x5A92            ; 'Y'
+00001960: 000072A7    ;         DEFW  0x72A7            ; 'Z'
+00001964: 00000000    ;         DEFW  0x0000            ; '['
+00001968: 00000000    ;         DEFW  0x0000            ; '\'
+0000196C: 00000000    ;         DEFW  0x0000            ; ']'
+00001970: 00000000    ;         DEFW  0x0000            ; '^'
+00001974: 00000007    ;         DEFW  0x0007            ; '_'
+00001978:             ; 
+00001978:             ; 
+00001978:             ; 
+
+Symbol Table: Labels
+: FRAME_MS                          0000000A  Value
+: KEY_TOP                           000000C8  Value
+: BLACK_BOT                         0000010E  Value
+: NO_NOTE                           FFFFFFFF  Value
+: SILENT                            00000006  Value
+: C_BG                              000010A2  Value
+: C_TITLE                           0000FFE0  Value
+: C_BUTTON                          00004208  Value
+: C_SELECTED                        0000FD20  Value
+: C_TEXT                            0000FFFF  Value
+: C_SCOPE_BG                        00000000  Value
+: C_SCOPE                           000007E0  Value
+: C_MIDLINE                         00003186  Value
+: C_WHITEKEY                        0000FFFF  Value
+: C_BLACKKEY                        00000000  Value
+: C_PRESSED                         0000867D  Value
+: C_BPRESSED                        0000041F  Value
+: C_KEYBED                          00002104  Value
+: start                             00000000  Label
+: start_roll                        00000038  Label
+: main_loop                         0000005C  Label
+: main_control_touch                000000B0  Label
+: main_no_touch                     000000D0  Label
+: main_touch_done                   000000D0  Label
+: main_have_note                    000000F0  Label
+: main_wave_ok                      00000114  Label
+: main_no_j1                        00000118  Label
+: main_no_j2                        00000124  Label
+: main_no_roll                      0000014C  Label
+: switch_note                       00000154  Label
+: switch_note_loop                  00000160  Label
+: switch_note_found                 00000184  Label
+: note_period                       0000018C  Label
+: note_period_lookup                000001A8  Label
+: update_note                       000001C8  Label
+: update_note_set                   000001FC  Label
+: update_note_on                    00000224  Label
+: update_note_done                  00000280  Label
+: update_envelope                   00000290  Label
+: update_envelope_tick              000002CC  Label
+: update_envelope_amp               00000300  Label
+: update_envelope_done              0000031C  Label
+: update_pitch                      00000320  Label
+: update_pitch_depth                00000384  Label
+: update_pitch_lfo                  000003A8  Label
+: update_pitch_rise                 000003C0  Label
+: update_pitch_tri                  000003C4  Label
+: update_pitch_done                 00000408  Label
+: deadzone                          00000418  Label
+: deadzone_keep                     00000430  Label
+: load_wave                         00000434  Label
+: load_wave_loop                    00000454  Label
+: set_wave                          00000470  Label
+: toggle_envelope                   0000049C  Label
+: change_octave                     000004C8  Label
+: change_octave_draw                00000514  Label
+: change_octave_done                0000051C  Label
+: show_octave_leds                  00000528  Label
+: key_at                            00000550  Label
+: key_at_black                      00000564  Label
+: key_at_next                       00000594  Label
+: key_at_white                      000005A0  Label
+: key_at_white_loop                 000005AC  Label
+: key_at_white_found                000005C0  Label
+: control_touch                     000005DC  Label
+: control_touch_wave                000005FC  Label
+: control_touch_set_wave            0000060C  Label
+: control_touch_wave_ok             00000618  Label
+: control_touch_status              00000624  Label
+: control_touch_not_down            00000640  Label
+: control_touch_not_up              0000065C  Label
+: control_touch_done                00000668  Label
+: draw_screen                       00000674  Label
+: draw_wave_buttons                 000006C4  Label
+: draw_wave_buttons_loop            000006E8  Label
+: draw_wave_buttons_colour          00000708  Label
+: draw_scope                        00000764  Label
+: draw_scope_loop                   000007D4  Label
+: draw_scope_below                  00000810  Label
+: draw_scope_bar                    0000081C  Label
+: draw_status                       00000848  Label
+: draw_status_env                   0000093C  Label
+: draw_keyboard                     0000095C  Label
+: draw_keyboard_loop                00000988  Label
+: draw_key                          000009B0  Label
+: draw_key_black_colour             000009E4  Label
+: draw_key_white                    00000A08  Label
+: draw_key_white_colour             00000A1C  Label
+: draw_key_done                     00000A68  Label
+: update_roll                       00000A78  Label
+: update_roll_shift                 00000A90  Label
+: update_roll_clear                 00000AB4  Label
+: update_roll_last                  00000AF8  Label
+: update_roll_copy                  00000B50  Label
+: update_roll_copy_loop             00000B68  Label
+: wave                              00000B90  Label
+: octave                            00000B94  Label
+: envelope                          00000B98  Label
+: cur_note                          00000B9C  Label
+: last_note                         00000BA0  Label
+: base_period                       00000BA4  Label
+: amp_step                          00000BA8  Label
+: releasing                         00000BAC  Label
+: env_timer                         00000BB0  Label
+: lfo                               00000BB4  Label
+: prev_touch                        00000BB8  Label
+: frame_count                       00000BBC  Label
+: amp_values                        00000BC0  Label
+: sw_notes                          00000BD8  Label
+: white_notes                       00000BF8  Label
+: black_notes                       00000C18  Label
+: key_black                         00000C2C  Label
+: key_x                             00000C60  Label
+: top_x                             00000C94  Label
+: top_w                             00000CC8  Label
+: note_row                          00000CFC  Label
+: wave_colours                      00000D30  Label
+: roll                              00000D44  Label
+: title_text                        00000E44  Label
+: wave_names                        00000E50  Label
+: oct_text                          00000E64  Label
+: hold_text                         00000E69  Label
+: pluck_text                        00000E6E  Label
+: help_text                         00000E74  Label
+: waves                             00000F24  Label
+: periods                           000011A4  Label
+: TIMER0                            00100000  Value
+: TIMER1                            00110000  Value
+: UART                              00120000  Value
+: MATRIX                            00130000  Value
+: TOUCH                             00140000  Value
+: HAPTIC                            00180000  Value
+: SWITCHES                          00190000  Value
+: DAC                               001B0000  Value
+: JOYSTICK                          001C0000  Value
+: BUZZER                            001D0000  Value
+: LCD                               00200000  Value
+: M_OFF                             000000FF  Value
+: M_WHITE                           000000FE  Value
+: M_RED                             00000000  Value
+: M_ORANGE                          00000014  Value
+: M_YELLOW                          0000002A  Value
+: M_GREEN                           00000055  Value
+: M_CYAN                            0000007F  Value
+: M_BLUE                            000000AA  Value
+: M_MAGENTA                         000000D4  Value
+: load_byte                         000011D4  Label
+: mul                               000011F8  Label
+: mul_loop                          00001200  Label
+: mul_skip                          00001210  Label
+: mul_done                          0000121C  Label
+: rand                              00001224  Label
+: rand_mix                          0000125C  Label
+: rand_mix_ok                       00001274  Label
+: rand_below                        0000127C  Label
+: rand_below_mask                   00001298  Label
+: rand_below_try                    000012A8  Label
+: ms_to_ticks                       000012C8  Label
+: delay_ms                          00001308  Label
+: delay_ms_wait                     0000131C  Label
+: frame_start                       00001330  Label
+: frame_wait                        00001350  Label
+: frame_wait_loop                   00001354  Label
+: read_buttons                      00001360  Label
+: poll_buttons                      0000138C  Label
+: joy_dir                           000013BC  Label
+: joy_dir_x_hi                      000013EC  Label
+: joy_dir_y                         000013F4  Label
+: joy_dir_y_hi                      00001400  Label
+: joy_dir_done                      00001408  Label
+: read_touch                        0000140C  Label
+: read_touch_done                   00001450  Label
+: set_leds                          00001454  Label
+: beep                              00001460  Label
+: buzz                              00001478  Label
+: uart_putc                         00001484  Label
+: uart_putc_wait                    00001488  Label
+: uart_puts                         00001498  Label
+: uart_puts_loop                    000014A8  Label
+: uart_puts_done                    000014C0  Label
+: matrix_wait                       000014D0  Label
+: matrix_wait_loop                  000014D4  Label
+: matrix_fill                       000014E0  Label
+: matrix_fill_wait                  000014E4  Label
+: matrix_fill_loop                  000014F4  Label
+: matrix_set                        00001508  Label
+: matrix_set_wait                   0000150C  Label
+: matrix_show                       00001528  Label
+: matrix_show_wait                  0000152C  Label
+: lcd_wait                          00001540  Label
+: lcd_wait_loop                     00001544  Label
+: lcd_init                          00001550  Label
+: lcd_rect                          00001598  Label
+: lcd_rect_wait                     000015A4  Label
+: lcd_rect_done                     000015D8  Label
+: lcd_clear                         000015DC  Label
+: draw_char                         00001608  Label
+: draw_char_upper                   00001644  Label
+: draw_char_row                     00001680  Label
+: draw_char_col                     00001688  Label
+: draw_char_next                    000016AC  Label
+: draw_char_done                    000016C8  Label
+: draw_string                       000016F4  Label
+: draw_string_loop                  00001730  Label
+: draw_string_done                  0000175C  Label
+: draw_number                       00001784  Label
+: draw_number_power                 000017C8  Label
+: draw_number_count                 000017D0  Label
+: draw_number_digit                 000017E0  Label
+: draw_number_show                  000017F0  Label
+: draw_number_next                  00001818  Label
+: rand_state                        00001854  Label
+: buttons_prev                      00001858  Label
+: powers_of_ten                     0000185C  Label
+: font                              00001878  Label

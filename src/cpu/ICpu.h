@@ -35,6 +35,13 @@ public:
     virtual void setPc(uint32_t value) = 0;
     virtual uint32_t csr(uint16_t number) const = 0;   // for Bennett's CSR view
     virtual void setCsr(uint16_t number, uint32_t value) = 0;
+
+    // COMP22111 core subset: when on, instructions the course's multi-cycle
+    // core does not implement (anything but lw/sw, add/sub/and/or/xor/sll/srl/
+    // sra, addi/andi/ori/xori, beq/bne/blt/bge, jal/jalr, lui/auipc) fault as
+    // illegal. CPUs without the check ignore it.
+    virtual void setCourseSubset(bool) {}
+    virtual bool courseSubset() const { return false; }
 };
 
 } // namespace labboard

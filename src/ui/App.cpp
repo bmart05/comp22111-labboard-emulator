@@ -94,7 +94,7 @@ bool App::init(const char* title) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // No keyboard navigation: the arrow keys, Space, WASD and E drive the joysticks.
     io.IniFilename = nullptr;
     ImGui::StyleColorsDark();
     ImGuiStyle& st = ImGui::GetStyle();
@@ -192,6 +192,16 @@ void App::handleKeyboard() {
     static const ImGuiKey kKeys[8] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4,
                                       ImGuiKey_5, ImGuiKey_6, ImGuiKey_7, ImGuiKey_8};
     for (int i = 0; i < 8; ++i) switchHeld_[i] = !typing && ImGui::IsKeyDown(kKeys[i]);
+    // Arrow keys + Space = joystick 1 and its button; WASD + E = joystick 2.
+    auto axis = [&](ImGuiKey neg, ImGuiKey pos) {
+        return typing ? 0 : int(ImGui::IsKeyDown(pos)) - int(ImGui::IsKeyDown(neg));
+    };
+    keyJoy_[0][0] = axis(ImGuiKey_LeftArrow, ImGuiKey_RightArrow);
+    keyJoy_[0][1] = axis(ImGuiKey_UpArrow, ImGuiKey_DownArrow);
+    keyJoy_[1][0] = axis(ImGuiKey_A, ImGuiKey_D);
+    keyJoy_[1][1] = axis(ImGuiKey_W, ImGuiKey_S);
+    keyJoyButton_[0] = !typing && ImGui::IsKeyDown(ImGuiKey_Space);
+    keyJoyButton_[1] = !typing && ImGui::IsKeyDown(ImGuiKey_E);
     if (!machine_ || typing) return;
     if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) { if (io.KeyShift) machine_->stop(); else machine_->run(); }
     if (ImGui::IsKeyPressed(ImGuiKey_F10)) machine_->step(1);
@@ -354,7 +364,7 @@ void App::drawSwitches() {
 }
 
 void App::drawJoysticks() {
-    ImGui::TextUnformatted("Joysticks (drag; springs back; right-click a pad to press it)");
+    ImGui::TextUnformatted("Joysticks (drag, or arrows/WASD; right-click a pad or Space/E to press)");
     for (int j = 0; j < 2; ++j) {
         if (j) ImGui::SameLine(0, 30);
         ImGui::BeginGroup();
@@ -373,10 +383,11 @@ void App::drawJoysticks() {
                 const float fx = std::clamp((m.x - p0.x) / s, 0.0f, 1.0f), fy = std::clamp((m.y - p0.y) / s, 0.0f, 1.0f);
                 in.joyX[j] = static_cast<uint16_t>(fx * 0x7fff);
                 in.joyY[j] = static_cast<uint16_t>(fy * 0x7fff);
-            } else {
-                in.joyX[j] = in.joyY[j] = 0x3fff;   // centre
+            } else {   // centre, or pushed to the edge by the keyboard
+                in.joyX[j] = static_cast<uint16_t>(0x3fff + keyJoy_[j][0] * 0x3fff + (keyJoy_[j][0] > 0));
+                in.joyY[j] = static_cast<uint16_t>(0x3fff + keyJoy_[j][1] * 0x3fff + (keyJoy_[j][1] > 0));
             }
-            in.joystickButtons[j] = pressed;
+            in.joystickButtons[j] = pressed || keyJoyButton_[j];
             x = in.joyX[j]; y = in.joyY[j];
         }
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -436,6 +447,11 @@ void App::drawDebugTab() {
     ImGui::SetNextItemWidth(100);
     if (ImGui::InputInt("cycles/instr", &cpi)) m.setCyclesPerInstruction(static_cast<uint32_t>(std::clamp(cpi, 1, 64)));
     ImGui::SetItemTooltip("Your core's CPI. Raise it if delay loops run faster than on the board.");
+    ImGui::SameLine();
+    bool course = m.cpu().courseSubset();
+    if (ImGui::Checkbox("COMP22111 ISA only", &course)) m.cpu().setCourseSubset(course);
+    ImGui::SetItemTooltip("Fault on instructions the course core lacks: byte/half loads and stores,\n"
+                          "shift immediates, slt/slti, bltu/bgeu, mul/div, CSRs.");
 
     ImGui::Separator();
     const uint32_t pc = m.readRegister(32);

@@ -68,6 +68,8 @@ private:
     char uartInput_[128] = {};
     bool switchLatched_[8] = {};   // latched by right-click
     bool switchHeld_[8] = {};      // held by keyboard
+    int keyJoy_[2][2] = {};        // joystick pushed by keys: [stick][x/y] = -1, 0, +1
+    bool keyJoyButton_[2] = {};    // joystick button held by a key
     bool switchMouse_[8] = {};    // held down with the mouse this frame (momentary, like the real keys)
     float lcdScale_ = 2.0f;
     int speedChoice_ = 1;          // index into the speed combo

@@ -116,9 +116,12 @@ void AudioDac::reset() {
 
 float AudioDac::sampleAt(double seconds) const {
     if (status != 1 || period == 0) return 0.0f;
-    const double freq = 1e9 / period;
-    const double pos = std::fmod(seconds * freq, 1.0) * 32.0;
-    const uint16_t s = table[static_cast<int>(pos) & 31];
+    return sampleAtPhase(std::fmod(seconds * (1e9 / period), 1.0));
+}
+
+float AudioDac::sampleAtPhase(double cycle) const {
+    if (status != 1 || period == 0) return 0.0f;
+    const uint16_t s = table[static_cast<int>(cycle * 32.0) & 31];
     return static_cast<float>((s / 2047.5 - 1.0) * amplitudeScale(amplitude));
 }
 

@@ -6,6 +6,7 @@
 #include "ICpu.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 namespace labboard {
@@ -25,6 +26,8 @@ public:
     void setPc(uint32_t v) override { pc_ = v; }
     uint32_t csr(uint16_t n) const override;
     void setCsr(uint16_t n, uint32_t v) override;
+    void setCourseSubset(bool on) override { courseSubset_.store(on, std::memory_order_relaxed); }
+    bool courseSubset() const override { return courseSubset_.load(std::memory_order_relaxed); }
 
 private:
     // One helper per instruction format group keeps step() a flat switch.
@@ -49,8 +52,12 @@ private:
         return off + bytes <= 0x10000 ? ram_ + off : nullptr;
     }
 
+    // True if `insn` is outside the COMP22111 core's instruction subset.
+    static bool outsideCourseSubset(uint32_t insn);
+
     Board& board_;
     uint8_t* ram_;
+    std::atomic<bool> courseSubset_{false};   // toggled from the UI thread
     std::array<uint32_t, 32> x_{};
     uint32_t pc_ = 0, nextPc_ = 0;
     uint32_t pendingStall_ = 0;     // bus stall cycles from this instruction's load/store

@@ -167,3 +167,40 @@ TEST(cpu_illegal_without_handler_reports_fault) {
     EXPECT_EQ(rig.cpu.pc(), 0u);
     EXPECT_EQ(rig.cpu.csr(0x342), 2u);
 }
+
+TEST(cpu_course_subset_rejects_missing_instructions) {
+    // Allowed by the COMP22111 core: these run normally.
+    {
+        Rig rig;
+        rig.cpu.setCourseSubset(true);
+        rig.load({addi(1, 0, 3), addi(2, 0, 1),
+                  r(0x00, 2, 1, 1, 3),          // sll  x3 = 3 << 1
+                  r(0x20, 2, 1, 5, 4),          // sra
+                  s(0, 1, 0, 2), i(0, 0, 2, 5, 0x03),   // sw / lw
+                  0x00100073});
+        EXPECT_TRUE(rig.run() == StepEvent::Ebreak);
+        EXPECT_EQ(rig.x(3), 6u);
+        EXPECT_EQ(rig.x(5), 3u);
+    }
+    // Each of these faults with the check on, and runs with it off.
+    const uint32_t missing[] = {
+        i(1, 1, 1, 3),                 // slli
+        i(1, 1, 5, 3),                 // srli
+        i(0x400 | 1, 1, 5, 3),         // srai
+        i(1, 1, 2, 3),                 // slti
+        r(0x00, 2, 1, 2, 3),           // slt
+        r(0x01, 2, 1, 0, 3),           // mul
+        i(0, 0, 4, 3, 0x03),           // lbu
+        s(0, 1, 0, 0),                 // sb
+        b(8, 2, 1, 6),                 // bltu
+    };
+    for (uint32_t insn : missing) {
+        Rig on;
+        on.cpu.setCourseSubset(true);
+        on.load({insn, 0x00100073});
+        EXPECT_TRUE(on.run() == StepEvent::Fault);
+        Rig off;
+        off.load({insn, 0x00100073, 0x00100073, 0x00100073});
+        EXPECT_TRUE(off.run() == StepEvent::Ebreak);
+    }
+}

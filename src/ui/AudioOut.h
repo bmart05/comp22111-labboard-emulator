@@ -17,7 +17,7 @@ public:
 private:
     Board& board_;
     SDL_AudioStream* stream_ = nullptr;
-    double buzzerPhase_ = 0, dacTime_ = 0;
+    double buzzerPhase_ = 0, dacPhase_ = 0;   // 0..1 through each waveform
 };
 
 } // namespace labboard

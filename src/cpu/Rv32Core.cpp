@@ -142,6 +142,11 @@ StepResult Rv32Core::step() {
     pendingStall_ = 0;
 
     StepEvent ev = StepEvent::None;
+    if (courseSubset_.load(std::memory_order_relaxed) && outsideCourseSubset(insn)) {
+        res.event = trap(CAUSE_ILLEGAL, insn, StepEvent::Fault);
+        pc_ = nextPc_;
+        return res;
+    }
     switch (insn & 0x7f) {
     case OP_LUI: setReg(rd(insn), static_cast<uint32_t>(immU(insn))); break;
     case OP_AUIPC: setReg(rd(insn), pc_ + static_cast<uint32_t>(immU(insn))); break;
@@ -187,6 +192,23 @@ StepResult Rv32Core::step() {
     if (ev == StepEvent::None) ++instret_;
     cycle_ += res.cycles;
     return res;
+}
+
+bool Rv32Core::outsideCourseSubset(uint32_t insn) {
+    const uint32_t f3 = funct3(insn), f7 = funct7(insn);
+    switch (insn & 0x7f) {
+    case OP_LUI: case OP_AUIPC: case OP_JAL: return false;
+    case OP_JALR: return f3 != 0;
+    case OP_LOAD: case OP_STORE: return f3 != 2;                      // lw / sw only
+    case OP_BRANCH: return !(f3 == 0 || f3 == 1 || f3 == 4 || f3 == 5);  // no bltu / bgeu
+    case OP_IMM: return !(f3 == 0 || f3 == 4 || f3 == 6 || f3 == 7);  // no slti(u), no shift immediates
+    case OP_OP:                                                         // no slt(u), no M extension
+        if (f7 == 0x00) return f3 == 2 || f3 == 3;
+        if (f7 == 0x20) return !(f3 == 0 || f3 == 5);
+        return true;
+    case OP_SYSTEM: return insn != 0x00100073;                         // keep ebreak for breakpoints
+    default: return true;
+    }
 }
 
 bool Rv32Core::execOp(uint32_t insn) {

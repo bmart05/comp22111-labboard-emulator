@@ -40,6 +40,9 @@ public:
     void reset() override;
     // Called by the host audio callback: sample value in [-1, 1] at time t.
     float sampleAt(double seconds) const;
+    // Sample at `cycle` (0..1) through the waveform; the audio output keeps its
+    // own phase so that pitch changes (vibrato, slides) don't click.
+    float sampleAtPhase(double cycle) const;
     uint32_t period = 400000, amplitude = 16, status = 0, lastSample = 0, phase = 0, dataReg = 0;
     std::array<uint16_t, 32> table{};
 private:

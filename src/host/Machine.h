@@ -29,6 +29,7 @@ public:
     static constexpr int kBreakpoints = 4;
 
     Machine(Board& board, ICpu& cpu);
+    ICpu& cpu() { return cpu_; }   // for settings such as the course ISA check
     ~Machine();                         // stops the thread
 
     void start();                       // spawn the emulation thread

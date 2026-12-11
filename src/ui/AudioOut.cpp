@@ -55,8 +55,12 @@ void AudioOut::pump() {
             buzzerPhase_ = std::fmod(buzzerPhase_ + buzzHz / kRate, 1.0);
             v += buzzerPhase_ < 0.5 ? 0.15f : -0.15f;
         }
-        dacTime_ += 1.0 / kRate;
-        v += 0.3f * dac.sampleAt(dacTime_);
+        if (dac.status == 1 && dac.period != 0) {   // phase accumulator: smooth across period changes
+            dacPhase_ = std::fmod(dacPhase_ + 1e9 / dac.period / kRate, 1.0);
+            v += 0.3f * dac.sampleAtPhase(dacPhase_);
+        } else if (dac.status == 0) {
+            dacPhase_ = 0;                            // stop rewinds, pause keeps the position
+        }
         s = muted ? 0.0f : v;
     }
     SDL_PutAudioStreamData(stream_, buf.data(), static_cast<int>(buf.size() * sizeof(float)));

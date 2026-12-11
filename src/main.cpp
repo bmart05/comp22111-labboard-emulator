@@ -37,13 +37,14 @@ struct Options {
     bool run = false;
     uint64_t speedHz = 50'000'000;
     uint32_t cpi = 1;
+    bool courseSubset = false;
     std::string program;
     std::string screenshot;
 };
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: labboard [--stdio | --pty] [--headless] [--speed HZ] [--cpi N] [--run] [program.kmd|.bin]\n");
+                 "usage: labboard [--stdio | --pty] [--headless] [--speed HZ] [--cpi N] [--course-isa] [--run] [program.kmd|.bin]\n");
 }
 
 bool parse(int argc, char** argv, Options& o) {
@@ -54,6 +55,7 @@ bool parse(int argc, char** argv, Options& o) {
         else if (a == "--pty") o.link = Options::Link::Pty;
         else if (a == "--headless") o.headless = true;
         else if (a == "--run") o.run = true;
+        else if (a == "--course-isa") o.courseSubset = true;
         else if (a == "--speed") { const char* v = next(); if (!v) return false; o.speedHz = std::strtoull(v, nullptr, 0); }
         else if (a == "--cpi") { const char* v = next(); if (!v) return false; o.cpi = static_cast<uint32_t>(std::strtoul(v, nullptr, 0)); }
         else if (a == "--screenshot") { const char* v = next(); if (!v) return false; o.screenshot = v; }
@@ -138,6 +140,9 @@ int main(int argc, char** argv) {
 
     Board board;
     Rv32Core cpu(board);
+    // LABBOARD_COURSE_ISA=1 turns the check on for windows the Bennett shim starts.
+    if (const char* e = std::getenv("LABBOARD_COURSE_ISA"); e && *e && *e != '0') opt.courseSubset = true;
+    cpu.setCourseSubset(opt.courseSubset);
     Machine machine(board, cpu);
     machine.setSpeedHz(opt.speedHz);
     machine.setCyclesPerInstruction(opt.cpi);
